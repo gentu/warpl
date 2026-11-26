@@ -23,7 +23,11 @@ fn main() {
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         bindgen_shader_types();
-        compile_metal_shaders();
+        if cfg!(feature = "runtime-metal-shaders") {
+            embed_metal_shader_source();
+        } else {
+            compile_metal_shaders();
+        }
         compile_objc_lib();
     }
 }
@@ -66,6 +70,32 @@ fn bindgen_shader_types() {
     bindings
         .write_to_file(out_path.join("shader_types.rs"))
         .expect("Couldn't write shader type bindings!");
+}
+
+fn embed_metal_shader_source() {
+    assert!(
+        !cfg!(feature = "enable-metal-frame-capture"),
+        "Runtime Metal shaders cannot be combined with Metal frame capture",
+    );
+    let header_path = "src/platform/mac/rendering/metal/shaders/shader_types.h";
+    let shader_path = "src/platform/mac/rendering/metal/shaders/shaders.metal";
+    println!("cargo:rerun-if-changed={header_path}");
+    println!("cargo:rerun-if-changed={shader_path}");
+
+    let header = std::fs::read_to_string(header_path).expect("read Metal shader types");
+    let shader = std::fs::read_to_string(shader_path).expect("read Metal shader source");
+    // The runtime compiler provides the Metal standard library, but has no SDK include path.
+    let simd_include = "#include <simd/simd.h>";
+    let types_include = "#include \"shader_types.h\"";
+    assert!(header.contains(simd_include));
+    assert!(shader.contains(types_include));
+    let header = header.replace(
+        simd_include,
+        "using vector_float2 = float2;\nusing vector_float4 = float4;",
+    );
+    let source = shader.replace(types_include, &header);
+    let out_path = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    std::fs::write(out_path.join("shaders.metal"), source).expect("embed Metal shader source");
 }
 
 fn compile_metal_shaders() {

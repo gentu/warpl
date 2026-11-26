@@ -1,11 +1,15 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
+#[cfg(not(feature = "runtime-metal-shaders"))]
 use std::fs::File;
+#[cfg(not(feature = "runtime-metal-shaders"))]
 use std::io::Write;
 use std::mem;
 use std::ptr::NonNull;
+#[cfg(not(feature = "runtime-metal-shaders"))]
 use std::sync::Once;
 
+#[cfg(not(feature = "runtime-metal-shaders"))]
 use dispatch2::DispatchData;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -35,7 +39,9 @@ use crate::platform::mac::window::WindowState;
 use crate::rendering::atlas::{AllocatedRegion, TextureId};
 use crate::rendering::{GlyphCache, GlyphRasterBoundsFn, RasterizeGlyphFn, get_best_dash_gap};
 
+#[cfg(not(feature = "runtime-metal-shaders"))]
 const METAL_LIB_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.metallib"));
+#[cfg(not(feature = "runtime-metal-shaders"))]
 static WRITE_LIB_TO_FILE: Once = Once::new();
 
 /// A structure to help manage a single rendering pass.
@@ -160,6 +166,15 @@ impl Renderer {
         color_pixel_format: MTLPixelFormat,
         glyph_config: rendering::GlyphConfig,
     ) -> Self {
+        #[cfg(feature = "runtime-metal-shaders")]
+        let library = device
+            .newLibraryWithSource_options_error(
+                &NSString::from_str(include_str!(concat!(env!("OUT_DIR"), "/shaders.metal"))),
+                None,
+            )
+            .expect("compile embedded Warp Metal shaders");
+
+        #[cfg(not(feature = "runtime-metal-shaders"))]
         let library = if cfg!(feature = "enable-metal-frame-capture") {
             let temp_lib_path = std::env::temp_dir().join("shaders.metallib");
             WRITE_LIB_TO_FILE.call_once(|| {
