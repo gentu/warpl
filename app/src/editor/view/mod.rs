@@ -6710,6 +6710,13 @@ impl EditorView {
     /// cannot go past the final character as the beam cursor can. We call this limitation "line
     /// capping". The `respect_line_cap` parameter being true means this Vim cursor behavior is
     /// acknowledged.
+    pub(crate) fn has_marked_text(&self, ctx: &AppContext) -> bool {
+        matches!(
+            self.editor_model.as_ref(ctx).marked_text_state(ctx),
+            MarkedTextState::Active { .. }
+        )
+    }
+
     pub fn single_cursor_at_buffer_end(&self, respect_line_cap: bool, ctx: &AppContext) -> bool {
         let single_cursor = self.editor_model.as_ref(ctx).is_single_cursor_only(ctx);
         if !single_cursor {

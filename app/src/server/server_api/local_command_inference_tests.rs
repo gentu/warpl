@@ -147,3 +147,32 @@ async fn rejects_oversized_response() {
     ));
     worker.join().unwrap();
 }
+
+#[test]
+fn only_accepts_a_safe_extension_of_the_exact_prefix() {
+    let prefix = "printf 'ž";
+    assert_eq!(completion_suffix(prefix, "printf 'žito'"), Some("ito'"));
+    for generated in [
+        "printf 'zito'",
+        prefix,
+        "printf 'ž'; ls",
+        "printf 'ž' $(ls)",
+    ] {
+        assert!(completion_suffix(prefix, generated).is_none());
+    }
+}
+
+#[test]
+fn rejects_likely_secrets_and_non_command_prefixes() {
+    assert!(completion_input_is_allowed("printf 'Hello, wor"));
+    for prefix in [
+        "API_KEY=sample",
+        "curl --header 'Authorization: Bearer sample",
+        "cat ~/.ssh/id_ed25519",
+        "echo ghp_abc",
+        "echo sample\nls",
+        "# list hidden files",
+    ] {
+        assert!(!completion_input_is_allowed(prefix));
+    }
+}
