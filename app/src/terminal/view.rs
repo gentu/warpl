@@ -18550,9 +18550,15 @@ impl TerminalView {
                 .into_item(),
         ]);
 
-        if AISettings::as_ref(ctx).is_any_ai_enabled(ctx) {
+        let ai_settings = AISettings::as_ref(ctx);
+        if ai_settings.is_command_translation_enabled(ctx) {
+            let label = if ai_settings.is_local_command_translation_enabled(ctx) {
+                "Local AI command search"
+            } else {
+                "AI command search"
+            };
             items.push(
-                MenuItemFields::new("AI command search")
+                MenuItemFields::new(label)
                     .with_on_select_action(TerminalAction::InputContextMenuItem(
                         InputContextMenuAction::ShowAICommandSearch,
                     ))
@@ -18563,16 +18569,19 @@ impl TerminalView {
                     .with_disabled(is_editor_disabled)
                     .into_item(),
             );
+        }
 
-            if !selected_input_text.is_empty() && !FeatureFlag::AgentMode.is_enabled() {
-                items.push(
-                    MenuItemFields::new("Ask Warp AI")
-                        .with_on_select_action(TerminalAction::InputContextMenuItem(
-                            InputContextMenuAction::AskWarpAI,
-                        ))
-                        .into_item(),
-                );
-            }
+        if ai_settings.is_any_ai_enabled(ctx)
+            && !selected_input_text.is_empty()
+            && !FeatureFlag::AgentMode.is_enabled()
+        {
+            items.push(
+                MenuItemFields::new("Ask Warp AI")
+                    .with_on_select_action(TerminalAction::InputContextMenuItem(
+                        InputContextMenuAction::AskWarpAI,
+                    ))
+                    .into_item(),
+            );
         }
 
         // Section 3: Teams related

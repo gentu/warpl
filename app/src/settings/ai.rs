@@ -2274,6 +2274,22 @@ impl AISettings {
         !user_workspaces.is_ai_allowed_in_remote_sessions(&scope)
     }
 
+    pub(crate) fn is_command_translation_enabled(&self, app: &AppContext) -> bool {
+        self.is_any_ai_enabled(app) || self.is_local_command_translation_enabled(app)
+    }
+
+    pub(crate) fn is_local_command_translation_enabled(&self, app: &AppContext) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        let configured =
+            crate::server::server_api::local_command_inference::LocalCommandInference::is_configured();
+        #[cfg(target_family = "wasm")]
+        let configured = false;
+
+        configured
+            && *self.is_any_ai_enabled
+            && !self.is_ai_disabled_due_to_remote_session_org_policy(app)
+    }
+
     pub fn is_any_ai_enabled(&self, app: &AppContext) -> bool {
         // Disable AI for anonymous and logged-out users.
         let is_anonymous_or_logged_out = AuthStateProvider::as_ref(app)

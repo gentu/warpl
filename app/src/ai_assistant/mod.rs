@@ -85,6 +85,17 @@ pub struct AIGeneratedCommand {
     parameters: Vec<AIGeneratedCommandParameter>,
 }
 
+#[cfg(not(target_family = "wasm"))]
+impl AIGeneratedCommand {
+    pub(crate) fn from_local_translation(command: String) -> Self {
+        Self {
+            command,
+            description: "Local AI suggestion".to_owned(),
+            parameters: Vec::new(),
+        }
+    }
+}
+
 pub struct AIGeneratedCommandParameter {
     id: String,
     description: String,

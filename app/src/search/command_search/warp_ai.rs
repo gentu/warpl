@@ -226,6 +226,12 @@ impl AsyncDataSource for WarpAIDataSource {
     }
 
     fn on_query_finished(&self, app: &mut AppContext) {
+        #[cfg(not(target_family = "wasm"))]
+        if crate::server::server_api::local_command_inference::LocalCommandInference::is_configured(
+        ) {
+            return;
+        }
+
         AIRequestUsageModel::handle(app).update(app, |request_usage_model, ctx| {
             request_usage_model.refresh_request_usage_async(ctx);
         });

@@ -229,16 +229,23 @@ impl CommandSearchView {
             // Add data sources in lowest->highest priority order.  If results from two
             // data sources produce the same ranking score, the data source added first
             // will show up higher in the list (i.e.: further away from the input).
-            if AISettings::as_ref(ctx).is_any_ai_enabled(ctx) {
+            let ai_settings = AISettings::as_ref(ctx);
+            let hosted_ai_enabled = ai_settings.is_any_ai_enabled(ctx);
+            let local_translation_enabled = ai_settings.is_local_command_translation_enabled(ctx);
+            if hosted_ai_enabled {
                 mixer.add_sync_source(
                     WarpAIDataSource::new(self.ai_client.clone(), None),
                     HashSet::from([QueryFilter::NaturalLanguage]),
                 );
+            }
+            if hosted_ai_enabled || local_translation_enabled {
                 mixer.add_async_source(
                     WarpAIDataSource::new(self.ai_client.clone(), ai_execution_context),
                     HashSet::from([QueryFilter::NaturalLanguage]),
                     AddAsyncSourceOptions {
-                        debounce_interval: Some(Duration::from_millis(50)),
+                        debounce_interval: Some(Duration::from_millis(
+                            if local_translation_enabled { 300 } else { 50 },
+                        )),
                         run_in_zero_state: false,
                         run_when_unfiltered: false,
                     },

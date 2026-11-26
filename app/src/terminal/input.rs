@@ -2292,7 +2292,7 @@ pub fn init(app: &mut AppContext) {
         .with_context_predicate(
             id!("Input")
                 & !id!(SharedSessionStatus::reader().as_keymap_context())
-                & id!(flags::IS_ANY_AI_ENABLED)
+                & id!(flags::AI_COMMAND_SEARCH_AVAILABLE)
                 & !id!("AIInput"),
         )
         .with_group(bindings::BindingGroup::WarpAi.as_str())
@@ -10939,7 +10939,7 @@ impl Input {
                     }
                 }
 
-                if AISettings::as_ref(ctx).is_any_ai_enabled(ctx)
+                if AISettings::as_ref(ctx).is_command_translation_enabled(ctx)
                     && *InputSettings::as_ref(ctx).enable_ai_command_search_hash_trigger
                     && self.editor_starts_with_command_search_trigger(ctx)
                     && *edit_origin == EditOrigin::UserTyped
@@ -16697,6 +16697,21 @@ impl Input {
         if self.model.lock().shared_session_status().is_reader() {
             return;
         }
+        if AISettings::as_ref(ctx).is_local_command_translation_enabled(ctx) {
+            let buffer = self.buffer_text(ctx);
+            let query = buffer
+                .strip_prefix(AI_COMMAND_SEARCH_TRIGGER)
+                .unwrap_or(&buffer)
+                .trim_start()
+                .to_owned();
+            ctx.emit(Event::ShowCommandSearch(CommandSearchOptions {
+                filter: Some(QueryFilter::NaturalLanguage),
+                init_content: InitContent::Custom(query),
+            }));
+            ctx.notify();
+            return;
+        }
+
         // If the editor doesn't contain the necessary trigger for AI command
         // search, update its buffer accordingly.
         let buffer_starts_with_trigger = self.editor_starts_with_command_search_trigger(ctx);
@@ -17109,6 +17124,10 @@ impl View for Input {
 
         if ai_settings.is_any_ai_enabled(app) {
             ctx.set.insert(flags::IS_ANY_AI_ENABLED);
+        }
+
+        if ai_settings.is_command_translation_enabled(app) {
+            ctx.set.insert(flags::AI_COMMAND_SEARCH_AVAILABLE);
         }
 
         if *InputSettings::as_ref(app)

@@ -282,6 +282,10 @@ impl TypedActionView for CommandSearchZeroStateView {
 fn valid_query_filters(app: &AppContext) -> Vec<QueryFilter> {
     let mut filters = vec![QueryFilter::History];
 
+    if AISettings::as_ref(app).is_local_command_translation_enabled(app) {
+        filters.push(QueryFilter::NaturalLanguage);
+    }
+
     if FeatureFlag::AgentMode.is_enabled() && AISettings::as_ref(app).is_any_ai_enabled(app) {
         if FeatureFlag::AgentModeWorkflows.is_enabled() {
             filters.push(QueryFilter::AgentModeWorkflows);
