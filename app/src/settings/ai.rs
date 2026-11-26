@@ -1232,6 +1232,46 @@ define_settings_group!(AISettings, settings: [
         toml_path: "agents.warp_agent.is_any_ai_enabled",
         description: "Controls whether all AI features are enabled.",
     },
+    local_ollama_url: LocalOllamaUrl {
+        type: Option<String>,
+        default: None,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "agents.local_ollama.url",
+        description: "Ollama loopback server URL.",
+    },
+    local_ollama_command_model: LocalOllamaCommandModel {
+        type: Option<String>,
+        default: None,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "agents.local_ollama.command_model",
+        description: "Ollama model for natural-language command search.",
+    },
+    local_ollama_completion_model: LocalOllamaCompletionModel {
+        type: Option<String>,
+        default: None,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "agents.local_ollama.completion_model",
+        description: "Ollama model for inline command completion.",
+    },
+    local_ollama_completion_first: LocalOllamaCompletionFirst {
+        type: Option<bool>,
+        default: None,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "agents.local_ollama.completion_first",
+        description: "Whether to try Ollama before native command autosuggestions.",
+    },
     // This field should not be referenced directly to lookup active AI enablement -- use the
     // `is_active_ai_enabled()` getter.
     is_active_ai_enabled_internal: IsActiveAIEnabled {
@@ -2279,13 +2319,51 @@ impl AISettings {
     }
 
     pub(crate) fn is_local_command_translation_enabled(&self, app: &AppContext) -> bool {
-        #[cfg(not(target_family = "wasm"))]
-        let configured =
-            crate::server::server_api::local_command_inference::LocalCommandInference::is_configured();
-        #[cfg(target_family = "wasm")]
-        let configured = false;
+        !cfg!(target_family = "wasm")
+            && !self.ollama_command_model().is_empty()
+            && self.is_local_inference_allowed(app)
+    }
 
-        configured && self.is_local_inference_allowed(app)
+    pub(crate) fn ollama_url(&self) -> String {
+        self.local_ollama_url
+            .value()
+            .clone()
+            .or_else(|| std::env::var("WARP_LOCAL_OLLAMA_URL").ok())
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| "http://127.0.0.1:11434".into())
+    }
+
+    pub(crate) fn ollama_command_model(&self) -> String {
+        self.local_ollama_command_model
+            .value()
+            .clone()
+            .or_else(|| std::env::var("WARP_LOCAL_COMMAND_MODEL").ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn ollama_completion_model_override(&self) -> String {
+        self.local_ollama_completion_model
+            .value()
+            .clone()
+            .or_else(|| std::env::var("WARP_LOCAL_COMPLETION_MODEL").ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn ollama_completion_model(&self) -> String {
+        let model = self.ollama_completion_model_override();
+        if model.is_empty() {
+            self.ollama_command_model()
+        } else {
+            model
+        }
+    }
+
+    pub(crate) fn ollama_completion_first(&self) -> bool {
+        self.local_ollama_completion_first
+            .value()
+            .unwrap_or_else(|| {
+                std::env::var("WARP_LOCAL_COMPLETION_PRIORITY").is_ok_and(|value| value == "ai")
+            })
     }
 
     pub(crate) fn is_local_inference_allowed(&self, app: &AppContext) -> bool {

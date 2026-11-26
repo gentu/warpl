@@ -5,6 +5,9 @@
 //! Enterprise, custom endpoints, custom routers) and the miscellaneous
 //! agent display settings.
 
+#[cfg(not(target_family = "wasm"))]
+mod local_ollama;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Not;
@@ -2359,6 +2362,12 @@ impl WarpAgentPageView {
             ],
         ));
 
+        #[cfg(not(target_family = "wasm"))]
+        categories.push(Category::new(
+            "Local Ollama",
+            vec![Box::new(local_ollama::LocalOllamaWidget::new(ctx))],
+        ));
+
         let page_view_handle = ctx.handle();
         categories.push(Category::with_header(
             CategoryHeader::new("Custom Inference").with_trailing_element(
@@ -2539,6 +2548,8 @@ impl Entity for WarpAgentPageView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum WarpAgentPageAction {
+    #[cfg(not(target_family = "wasm"))]
+    SetLocalOllamaCompletionFirst(bool),
     OpenUrl(String),
     SetVoiceInputToggleKey(VoiceInputToggleKey),
     SetVoiceInputLanguage(String),
@@ -2603,6 +2614,15 @@ impl TypedActionView for WarpAgentPageView {
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         match action {
+            #[cfg(not(target_family = "wasm"))]
+            WarpAgentPageAction::SetLocalOllamaCompletionFirst(value) => {
+                AISettings::handle(ctx).update(ctx, |settings, ctx| {
+                    let _ = settings
+                        .local_ollama_completion_first
+                        .set_value(Some(*value), ctx);
+                });
+                ctx.notify();
+            }
             WarpAgentPageAction::OpenUrl(url) => {
                 ctx.open_url(url.as_str());
             }

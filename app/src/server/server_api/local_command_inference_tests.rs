@@ -176,3 +176,20 @@ fn rejects_likely_secrets_and_non_command_prefixes() {
         assert!(!completion_input_is_allowed(prefix));
     }
 }
+
+#[tokio::test]
+async fn changing_provider_settings_uses_the_new_origin_and_model() {
+    let reply = concat!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+        r#"{"response":"{\"command\":\"ls -a\"}","done":true}"#
+    );
+    let (first_origin, first_worker) = mock_server(reply);
+    let (second_origin, second_worker) = mock_server(reply);
+    let first = LocalCommandInference::new(&first_origin, "first-model".into()).unwrap();
+    let second = LocalCommandInference::new(&second_origin, "second-model".into()).unwrap();
+
+    assert!(first.generate("list hidden files").await.is_ok());
+    assert!(second.generate("list hidden files").await.is_ok());
+    assert_eq!(first_worker.join().unwrap()["model"], "first-model");
+    assert_eq!(second_worker.join().unwrap()["model"], "second-model");
+}

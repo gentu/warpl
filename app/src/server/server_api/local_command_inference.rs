@@ -14,6 +14,7 @@ const MAX_COMMAND_BYTES: usize = 1024;
 
 type GenerationError = GenerateCommandsFromNaturalLanguageError;
 
+#[derive(Clone)]
 pub(crate) struct LocalCommandInference {
     client: Client,
     endpoint: Url,
@@ -21,23 +22,7 @@ pub(crate) struct LocalCommandInference {
 }
 
 impl LocalCommandInference {
-    pub(crate) fn is_configured() -> bool {
-        std::env::var_os("WARP_LOCAL_COMMAND_MODEL").is_some()
-            || std::env::var_os("WARP_LOCAL_OLLAMA_URL").is_some()
-    }
-
-    pub(crate) fn is_completion_configured() -> bool {
-        std::env::var_os("WARP_LOCAL_COMPLETION_MODEL")
-            .or_else(|| std::env::var_os("WARP_LOCAL_COMMAND_MODEL"))
-            .is_some_and(|model| !model.is_empty())
-    }
-
-    pub(crate) fn is_completion_first() -> bool {
-        Self::is_completion_configured()
-            && std::env::var("WARP_LOCAL_COMPLETION_PRIORITY").is_ok_and(|value| value == "ai")
-    }
-
-    pub(crate) async fn complete(prefix: &str) -> Option<String> {
+    pub(crate) async fn complete(&self, prefix: &str) -> Option<String> {
         if !completion_input_is_allowed(prefix)
             || !secret_redaction::find_secrets_in_text(prefix).is_empty()
         {
@@ -45,22 +30,12 @@ impl LocalCommandInference {
         }
         warpui::r#async::Timer::after(Duration::from_millis(300)).await;
 
-        static PROVIDER: OnceLock<Option<LocalCommandInference>> = OnceLock::new();
-        let provider = PROVIDER
-            .get_or_init(|| {
-                let model = std::env::var_os("WARP_LOCAL_COMPLETION_MODEL")
-                    .or_else(|| std::env::var_os("WARP_LOCAL_COMMAND_MODEL"))?
-                    .into_string()
-                    .ok()?;
-                Self::new(&ollama_origin().ok()?, model).ok()
-            })
-            .as_ref()?;
-
         // Keep the slot until the HTTP request finishes even if the editor cancels
         // its consumer. New requests never queue behind abandoned generations.
         static IN_FLIGHT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
         let permit = IN_FLIGHT.try_acquire().ok()?;
         let prefix = prefix.to_owned();
+        let provider = self.clone();
         let result = tokio::spawn(async move {
             let _permit = permit;
             tokio::time::timeout(Duration::from_secs(2), async {
@@ -103,36 +78,26 @@ impl LocalCommandInference {
         result
     }
 
-    /// A configured but invalid provider is an error, so callers cannot fall back to Warp.
-    pub(super) fn configured() -> Option<Result<&'static Self, GenerationError>> {
-        static PROVIDER: OnceLock<Option<Result<LocalCommandInference, GenerationError>>> =
-            OnceLock::new();
-        PROVIDER
-            .get_or_init(|| {
-                Self::is_configured().then(|| {
-                    let model = std::env::var("WARP_LOCAL_COMMAND_MODEL")
-                        .map_err(|_| GenerationError::Other)?;
-                    Self::new(&ollama_origin()?, model)
-                })
-            })
-            .as_ref()
-            .map(|provider| provider.as_ref().map_err(|error| *error))
-    }
-
-    fn new(base: &str, model: String) -> Result<Self, GenerationError> {
+    pub(crate) fn new(base: &str, model: String) -> Result<Self, GenerationError> {
         let endpoint = generation_endpoint(base).ok_or(GenerationError::Other)?;
         if model.trim().is_empty() || model.len() > 256 || model.chars().any(char::is_control) {
             return Err(GenerationError::Other);
         }
 
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(15))
-            .connect_timeout(Duration::from_secs(2))
-            .build()
-            .map_err(|_| GenerationError::Other)?;
+        static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+        let client = CLIENT
+            .get_or_init(|| {
+                Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .retry(reqwest::retry::never())
+                    .timeout(Duration::from_secs(15))
+                    .connect_timeout(Duration::from_secs(2))
+                    .build()
+                    .ok()
+            })
+            .clone()
+            .ok_or(GenerationError::Other)?;
 
         Ok(Self {
             client,
@@ -141,7 +106,7 @@ impl LocalCommandInference {
         })
     }
 
-    pub(super) async fn generate(
+    pub(crate) async fn generate(
         &self,
         prompt: &str,
     ) -> Result<AIGeneratedCommand, GenerationError> {
@@ -208,12 +173,8 @@ impl LocalCommandInference {
     }
 }
 
-fn ollama_origin() -> Result<String, GenerationError> {
-    match std::env::var("WARP_LOCAL_OLLAMA_URL") {
-        Ok(base) => Ok(base),
-        Err(std::env::VarError::NotPresent) => Ok("http://127.0.0.1:11434".into()),
-        Err(std::env::VarError::NotUnicode(_)) => Err(GenerationError::Other),
-    }
+pub(crate) fn is_valid_ollama_url(value: &str) -> bool {
+    value.is_empty() || generation_endpoint(value).is_some()
 }
 
 fn completion_input_is_allowed(prefix: &str) -> bool {

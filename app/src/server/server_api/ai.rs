@@ -2402,15 +2402,6 @@ impl AIClient for ServerApi {
         // TODO: use relevant context from RequestContext and deprecate usage of ai_execution_context
         _ai_execution_context: Option<WarpAiExecutionContext>,
     ) -> Result<Vec<AIGeneratedCommand>, GenerateCommandsFromNaturalLanguageError> {
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(provider) = super::local_command_inference::LocalCommandInference::configured()
-        {
-            return provider?
-                .generate(&prompt)
-                .await
-                .map(|command| vec![command]);
-        }
-
         let default_err = GenerateCommandsFromNaturalLanguageError::Other;
 
         let variables = GenerateCommandsVariables {

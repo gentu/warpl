@@ -10152,8 +10152,12 @@ impl Input {
         let editor = self.editor.as_ref(ctx);
 
         #[cfg(not(target_family = "wasm"))]
-        let prefer_local_ai = AISettings::as_ref(ctx).is_local_inference_allowed(ctx)
-            && crate::server::server_api::local_command_inference::LocalCommandInference::is_completion_first();
+        let prefer_local_ai = {
+            let settings = AISettings::as_ref(ctx);
+            settings.is_local_inference_allowed(ctx)
+                && settings.ollama_completion_first()
+                && !settings.ollama_completion_model().is_empty()
+        };
         #[cfg(target_family = "wasm")]
         let prefer_local_ai = false;
 
@@ -10186,7 +10190,11 @@ impl Input {
         self.abort_latest_autosuggestion_future();
 
         #[cfg(not(target_family = "wasm"))]
-        let local_completion_configured = crate::server::server_api::local_command_inference::LocalCommandInference::is_completion_configured();
+        let settings = AISettings::as_ref(ctx);
+        #[cfg(not(target_family = "wasm"))]
+        let local_model = settings.ollama_completion_model();
+        #[cfg(not(target_family = "wasm"))]
+        let local_completion_configured = !local_model.is_empty();
         #[cfg(target_family = "wasm")]
         let local_completion_configured = false;
         #[cfg(not(target_family = "wasm"))]
@@ -10198,8 +10206,9 @@ impl Input {
                 .single_cursor_at_buffer_end(false, ctx)
             && !self.editor.as_ref(ctx).has_marked_text(ctx);
         #[cfg(not(target_family = "wasm"))]
-        let local_completion_first = local_completion_enabled
-            && crate::server::server_api::local_command_inference::LocalCommandInference::is_completion_first();
+        let local_completion_first = local_completion_enabled && settings.ollama_completion_first();
+        #[cfg(not(target_family = "wasm"))]
+        let local_url = local_completion_enabled.then(|| settings.ollama_url());
 
         if !local_completion_configured
             && FeatureFlag::PartialNextCommandSuggestions.is_enabled()
@@ -10277,7 +10286,10 @@ impl Input {
                 async move {
                     #[cfg(not(target_family = "wasm"))]
                     let local_completion = || async {
-                        crate::server::server_api::local_command_inference::LocalCommandInference::complete(&buffer_text)
+                        use crate::server::server_api::local_command_inference::LocalCommandInference;
+                        LocalCommandInference::new(local_url.as_deref()?, local_model.clone())
+                            .ok()?
+                            .complete(&buffer_text)
                             .await
                             .filter(|suggestion| !ignored_suggestions.contains(suggestion))
                     };

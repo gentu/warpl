@@ -234,13 +234,13 @@ impl CommandSearchView {
             let local_translation_enabled = ai_settings.is_local_command_translation_enabled(ctx);
             if hosted_ai_enabled {
                 mixer.add_sync_source(
-                    WarpAIDataSource::new(self.ai_client.clone(), None),
+                    WarpAIDataSource::new(self.ai_client.clone(), None, ctx),
                     HashSet::from([QueryFilter::NaturalLanguage]),
                 );
             }
             if hosted_ai_enabled || local_translation_enabled {
                 mixer.add_async_source(
-                    WarpAIDataSource::new(self.ai_client.clone(), ai_execution_context),
+                    WarpAIDataSource::new(self.ai_client.clone(), ai_execution_context, ctx),
                     HashSet::from([QueryFilter::NaturalLanguage]),
                     AddAsyncSourceOptions {
                         debounce_interval: Some(Duration::from_millis(

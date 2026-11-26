@@ -147,16 +147,33 @@ impl SearchItem for WarpAISearchItem {
 pub struct WarpAIDataSource {
     ai_client: Arc<dyn AIClient>,
     ai_execution_context: Option<WarpAiExecutionContext>,
+    #[cfg(not(target_family = "wasm"))]
+    local_model: Option<(String, String)>,
 }
 
 impl WarpAIDataSource {
     pub fn new(
         ai_client: Arc<dyn AIClient>,
         ai_execution_context: Option<WarpAiExecutionContext>,
+        app: &AppContext,
     ) -> Self {
+        #[cfg(not(target_family = "wasm"))]
+        let local_model = {
+            use warpui::SingletonEntity;
+
+            use crate::settings::AISettings;
+            let settings = AISettings::as_ref(app);
+            settings
+                .is_local_command_translation_enabled(app)
+                .then(|| (settings.ollama_url(), settings.ollama_command_model()))
+        };
+        #[cfg(target_family = "wasm")]
+        let _ = app;
         Self {
             ai_client,
             ai_execution_context,
+            #[cfg(not(target_family = "wasm"))]
+            local_model,
         }
     }
 }
@@ -192,12 +209,26 @@ impl AsyncDataSource for WarpAIDataSource {
         let ai_execution_context = self.ai_execution_context.clone();
         let ai_client = self.ai_client.clone();
 
-        Box::pin(async move {
-            let res = ai_client
-                .generate_commands_from_natural_language(query_text, ai_execution_context)
-                .await;
+        #[cfg(not(target_family = "wasm"))]
+        let local_model = self.local_model.clone();
 
-            match res {
+        Box::pin(async move {
+            let result = async {
+                #[cfg(not(target_family = "wasm"))]
+                if let Some((url, model)) = local_model {
+                    use crate::server::server_api::local_command_inference::LocalCommandInference;
+                    return LocalCommandInference::new(&url, model)?
+                        .generate(&query_text)
+                        .await
+                        .map(|command| vec![command]);
+                }
+                ai_client
+                    .generate_commands_from_natural_language(query_text, ai_execution_context)
+                    .await
+            }
+            .await;
+
+            match result {
                 Ok(ai_commands) => {
                     // The generated commands already have an inherent order so give
                     // them a dummy Match and reverse the list so that the most plausible
@@ -227,8 +258,7 @@ impl AsyncDataSource for WarpAIDataSource {
 
     fn on_query_finished(&self, app: &mut AppContext) {
         #[cfg(not(target_family = "wasm"))]
-        if crate::server::server_api::local_command_inference::LocalCommandInference::is_configured(
-        ) {
+        if self.local_model.is_some() {
             return;
         }
 
