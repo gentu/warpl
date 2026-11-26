@@ -1,4 +1,4 @@
-name: Warpl macOS release build
+name: Warpl release builds
 
 on:
   push:
@@ -7,15 +7,16 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "128"
+  CARGO_PROFILE_RELEASE_LTO: "false"
+
 jobs:
   macos-arm64:
     runs-on: macos-15
     timeout-minutes: 90
-    env:
-      CARGO_BUILD_JOBS: "2"
-      CARGO_PROFILE_RELEASE_DEBUG: "0"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "128"
-      CARGO_PROFILE_RELEASE_LTO: "false"
     steps:
       - name: Check out source and model assets
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -64,5 +65,113 @@ jobs:
           if-no-files-found: error
           path: |
             dist/WarpOss-macos-arm64.zip
+            dist/SHA256SUMS
+            dist/SOURCE_COMMIT
+
+  linux-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out source and model assets
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - name: Prepare build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config protobuf-compiler \
+            libssl-dev libfreetype-dev libexpat1-dev libfontconfig1-dev libgit2-dev \
+            libasound2-dev libclang-dev libxkbcommon-dev
+          protoc --version
+          git lfs fsck
+
+      - name: Build the native app
+        run: cargo build --locked --release --bin warp-oss
+
+      - name: Package and verify
+        run: |
+          package=dist/WarpOss-linux-x64
+          mkdir -p "$package/resources"
+          install -m 755 target/release/warp-oss "$package/warp-oss"
+          cp -R app/assets/onboarding "$package/resources/"
+          cp LICENSE-AGPL LICENSE-MIT "$package/"
+          file "$package/warp-oss" | grep -q 'x86-64'
+          git rev-parse HEAD > dist/SOURCE_COMMIT
+          cd dist
+          tar -czf WarpOss-linux-x64.tar.gz WarpOss-linux-x64
+          tar -tzf WarpOss-linux-x64.tar.gz >/dev/null
+          sha256sum WarpOss-linux-x64.tar.gz > SHA256SUMS
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: WarpOss-linux-x64
+          if-no-files-found: error
+          path: |
+            dist/WarpOss-linux-x64.tar.gz
+            dist/SHA256SUMS
+            dist/SOURCE_COMMIT
+
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - name: Check out source and model assets
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - name: Prepare build tools
+        shell: pwsh
+        run: |
+          if (-not (Get-Command protoc -ErrorAction SilentlyContinue)) {
+            choco install protoc -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          protoc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git lfs fsck
+
+      - name: Build the native app
+        run: cargo build --locked --release --bin warp-oss
+
+      - name: Package and verify
+        shell: pwsh
+        run: |
+          $package = 'dist/WarpOss-windows-x64'
+          $assets = 'app/assets/windows/x64'
+          New-Item -ItemType Directory -Force "$package/x64", "$package/resources" | Out-Null
+          Copy-Item target/release/warp-oss.exe "$package/"
+          Copy-Item "$assets/OpenConsole.exe" "$package/x64/"
+          foreach ($file in @('conpty.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
+            Copy-Item "$assets/$file" "$package/"
+          }
+          Copy-Item -Recurse app/assets/onboarding "$package/resources/"
+          Copy-Item LICENSE-AGPL, LICENSE-MIT, app/assets/windows/LICENSE-WINDOWS-TERMINAL "$package/"
+          $archive = 'dist/WarpOss-windows-x64.zip'
+          Compress-Archive -Path $package -DestinationPath $archive
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $archive).Path)
+          try {
+            if (-not ($zip.Entries | Where-Object { $_.Name -eq 'warp-oss.exe' })) {
+              throw 'Warp executable is missing from the archive'
+            }
+          } finally {
+            $zip.Dispose()
+          }
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  WarpOss-windows-x64.zip" | Set-Content -Encoding ascii dist/SHA256SUMS
+          git rev-parse HEAD | Set-Content -Encoding ascii dist/SOURCE_COMMIT
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: WarpOss-windows-x64
+          if-no-files-found: error
+          path: |
+            dist/WarpOss-windows-x64.zip
             dist/SHA256SUMS
             dist/SOURCE_COMMIT
