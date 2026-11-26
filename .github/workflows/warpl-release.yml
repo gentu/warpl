@@ -1,0 +1,68 @@
+name: Warpl macOS release build
+
+on:
+  push:
+    branches: [warpl-release]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "128"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - name: Check out source and model assets
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - name: Prepare build tools
+        run: |
+          if ! command -v protoc >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install protobuf
+          fi
+          rustup show
+          protoc --version
+          git lfs fsck
+
+      - name: Test shortcut handling
+        run: cargo test --locked --release -p warpui --features runtime-metal-shaders --lib platform::mac::event::tests
+
+      - name: Build the native app
+        run: cargo build --locked --release --bin warp-oss --features warpui/runtime-metal-shaders
+
+      - name: Package and verify
+        run: |
+          app=dist/WarpOss.app
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/release/warp-oss "$app/Contents/MacOS/warp-oss"
+          ditto app/assets/onboarding "$app/Contents/Resources/onboarding"
+          cp LICENSE-AGPL LICENSE-MIT "$app/Contents/Resources/"
+          awk '/<\?xml/{emit=1} emit{sub(/^[[:space:]]+/, ""); print} /<\/plist>/{exit}' \
+            app/src/bin/oss.rs > "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          test "$(lipo -archs "$app/Contents/MacOS/warp-oss")" = arm64
+          codesign --force --sign - --timestamp=none "$app"
+          codesign --verify --strict "$app"
+          ditto -c -k --keepParent "$app" dist/WarpOss-macos-arm64.zip
+          cd dist
+          unzip -t WarpOss-macos-arm64.zip
+          shasum -a 256 WarpOss-macos-arm64.zip > SHA256SUMS
+          git rev-parse HEAD > SOURCE_COMMIT
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: WarpOss-macos-arm64
+          if-no-files-found: error
+          path: |
+            dist/WarpOss-macos-arm64.zip
+            dist/SHA256SUMS
+            dist/SOURCE_COMMIT
