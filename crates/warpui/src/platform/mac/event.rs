@@ -35,6 +35,20 @@ fn native_key_code_to_key_code(native_key_code: u16) -> Option<KeyCode> {
     }
 }
 
+fn shortcut_key(
+    key: &str,
+    modifiers: ModifiersState,
+    fallback: impl FnOnce() -> Option<char>,
+) -> String {
+    if (modifiers.cmd || modifiers.ctrl)
+        && !key.is_ascii()
+        && let Some(character) = fallback()
+    {
+        return character.to_string();
+    }
+    key.to_owned()
+}
+
 /// # Safety
 /// This code is only unsafe since it requires interfacing with platform code.
 /// Creates an event from a native event, taking in the current window_height and whether this is
@@ -90,7 +104,9 @@ pub unsafe fn from_native(
                     shift: native_modifiers.contains(NSEventModifierFlags::Shift),
                     cmd: native_modifiers.contains(NSEventModifierFlags::Command),
                     meta: false, /* handled separately */
-                    key: unmodified_chars.into(),
+                    key: shortcut_key(unmodified_chars, modifiers, || {
+                        Keycode(native_event.keyCode()).ascii_shortcut_char(modifiers.shift)
+                    }),
                 };
 
                 let characters = native_event.characters();
@@ -253,3 +269,7 @@ pub unsafe fn from_native(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "event_tests.rs"]
+mod tests;

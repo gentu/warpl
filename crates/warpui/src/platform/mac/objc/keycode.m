@@ -126,11 +126,12 @@ UniChar TranslatedUnicodeCharFromKeyCode(CFDataRef layout_data, UInt16 key_code,
     UniCharCount actualStringLength = 0;
     UniChar unicodeString[maxStringLength];
 
-    UCKeyTranslate(keyboardLayout, key_code, kUCKeyActionDown, modifier_key_state, keyboard_type,
-                   kUCKeyTranslateNoDeadKeysBit, &deadKeyState, maxStringLength,
-                   &actualStringLength, unicodeString);
+    OSStatus status = UCKeyTranslate(
+        keyboardLayout, key_code, kUCKeyActionDown, modifier_key_state, keyboard_type,
+        kUCKeyTranslateNoDeadKeysMask, &deadKeyState, maxStringLength,
+        &actualStringLength, unicodeString);
     // TODO(kevin): Handle multiple character case. Should be rare.
-    return unicodeString[0];
+    return status == noErr && actualStringLength > 0 ? unicodeString[0] : 0;
 }
 
 // Convert keycode to its corresponding character on the keyboard.
@@ -156,6 +157,20 @@ NSString* keyCodeToChar(UInt16 keyCode, BOOL shifted) {
     } else {
         return [NSString stringWithFormat:@"%C", translated_char];
     }
+}
+
+// Preserve the user's ASCII-capable layout when an active input method produces
+// a non-ASCII character for a shortcut.
+UInt16 asciiShortcutCharForKeyCode(UInt16 keyCode, BOOL shifted) {
+    TISInputSourceRef source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+    if (!source) return 0;
+
+    CFDataRef layoutData =
+        (CFDataRef)TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+    UniChar character = TranslatedUnicodeCharFromKeyCode(
+        layoutData, keyCode, shifted ? shiftKey >> 8 : 0, LMGetKbdLast());
+    CFRelease(source);
+    return character >= 0x20 && character <= 0x7E ? character : 0;
 }
 
 NSArray<NSNumber*>* charToKeyCodes(NSString* keyChar) {

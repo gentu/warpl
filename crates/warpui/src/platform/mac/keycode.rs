@@ -1,4 +1,4 @@
-use std::slice;
+use std::ffi::CStr;
 
 use cocoa::base::{BOOL, id};
 use cocoa::foundation::NSUInteger;
@@ -16,11 +16,20 @@ pub const CONTROL_KEY: u16 = 4096;
 unsafe extern "C" {
     fn charToKeyCodes(keyChar: id) -> id;
     fn keyCodeToChar(keyCode: NSUInteger, shifted: BOOL) -> id;
+    fn asciiShortcutCharForKeyCode(key_code: u16, shifted: BOOL) -> u16;
 }
 
 pub struct Keycode(pub u16);
 
 impl Keycode {
+    pub(super) fn ascii_shortcut_char(self, shifted: bool) -> Option<char> {
+        #[allow(clippy::useless_conversion)]
+        let character = unsafe { asciiShortcutCharForKeyCode(self.0, shifted.into()) };
+        (0x20..=0x7e)
+            .contains(&character)
+            .then(|| char::from(character as u8))
+    }
+
     pub fn try_to_key_name(self, shift_key_pressed: bool) -> Option<String> {
         unsafe {
             // The underlying core-foundation library interprets objc BOOL type as bool
@@ -34,10 +43,11 @@ impl Keycode {
             }
 
             let key = &*key.cast::<NSString>();
-            let cstr = key.UTF8String() as *const u8;
-            std::str::from_utf8(slice::from_raw_parts(cstr, key.len()))
-                .ok()
-                .map(|s| s.to_string())
+            let bytes = key.UTF8String();
+            if bytes.is_null() {
+                return None;
+            }
+            CStr::from_ptr(bytes).to_str().ok().map(str::to_owned)
         }
     }
 
