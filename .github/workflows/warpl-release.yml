@@ -44,7 +44,7 @@ jobs:
           app=dist/WarpOss.app
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp target/release/warp-oss "$app/Contents/MacOS/warp-oss"
-          ditto app/assets/onboarding "$app/Contents/Resources/onboarding"
+          ditto resources/bundled "$app/Contents/Resources/bundled"
           cp LICENSE-AGPL LICENSE-MIT "$app/Contents/Resources/"
           awk '/<\?xml/{emit=1} emit{sub(/^[[:space:]]+/, ""); print} /<\/plist>/{exit}' \
             app/src/bin/oss.rs > "$app/Contents/Info.plist"
@@ -95,7 +95,7 @@ jobs:
           package=dist/WarpOss-linux-x64
           mkdir -p "$package/resources"
           install -m 755 target/release/warp-oss "$package/warp-oss"
-          cp -R app/assets/onboarding "$package/resources/"
+          cp -R resources/bundled "$package/resources/"
           cp LICENSE-AGPL LICENSE-MIT "$package/"
           file "$package/warp-oss" | grep -q 'x86-64'
           git rev-parse HEAD > dist/SOURCE_COMMIT
@@ -149,7 +149,7 @@ jobs:
           foreach ($file in @('conpty.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
             Copy-Item "$assets/$file" "$package/"
           }
-          Copy-Item -Recurse app/assets/onboarding "$package/resources/"
+          Copy-Item -Recurse resources/bundled "$package/resources/"
           Copy-Item LICENSE-AGPL, LICENSE-MIT, app/assets/windows/LICENSE-WINDOWS-TERMINAL "$package/"
           $archive = 'dist/WarpOss-windows-x64.zip'
           Compress-Archive -Path $package -DestinationPath $archive
