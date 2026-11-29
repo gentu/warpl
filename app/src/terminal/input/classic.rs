@@ -127,7 +127,13 @@ impl Input {
 
         column.add_child(self.render_input_box(show_vim_status, appearance, app));
 
-        if should_show_terminal_input_message_bar(&model, app) {
+        #[cfg(not(target_family = "wasm"))]
+        let predictions = self.render_command_predictions(&model, appearance, app);
+        #[cfg(target_family = "wasm")]
+        let predictions: Option<Box<dyn Element>> = None;
+        if let Some(predictions) = predictions {
+            column.add_child(predictions);
+        } else if should_show_terminal_input_message_bar(&model, app) {
             column.add_child(
                 Clipped::new(ChildView::new(&self.terminal_input_message_bar).finish()).finish(),
             );

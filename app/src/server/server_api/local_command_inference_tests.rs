@@ -148,18 +148,84 @@ async fn rejects_oversized_response() {
     worker.join().unwrap();
 }
 
-#[test]
-fn only_accepts_a_safe_extension_of_the_exact_prefix() {
-    let prefix = "printf 'ž";
-    assert_eq!(completion_suffix(prefix, "printf 'žito'"), Some("ito'"));
-    for generated in [
-        "printf 'zito'",
-        prefix,
-        "printf 'ž'; ls",
-        "printf 'ž' $(ls)",
-    ] {
-        assert!(completion_suffix(prefix, generated).is_none());
-    }
+#[tokio::test]
+async fn predicts_completions_and_corrections_with_a_configurable_limit() {
+    let (origin, worker) = mock_server(concat!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+        r#"{"response":"{\"commands\":[\"gti sta\",\"git status\",\"git status\",\"git status; ls\",\"git status --short\",\"git stash list\",\"git stage\"]}","done":true}"#
+    ));
+    let provider = LocalCommandInference::new(&origin, "test-model".into()).unwrap();
+    let commands = provider.predict("gti sta", 3).await.unwrap();
+    assert_eq!(
+        commands,
+        ["git status", "git status --short", "git stash list"]
+    );
+    let body = worker.join().unwrap();
+    assert_eq!(body["prompt"], r#"Partial command: "gti sta""#);
+    assert_eq!(body["format"]["properties"]["commands"]["maxItems"], 3);
+}
+
+#[tokio::test]
+async fn filters_quote_only_rewrites_and_equivalent_variants() {
+    let (origin, worker) = mock_server(concat!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+        r#"{"response":"{\"commands\":[\"printf \\\"Heol l wrod\\\"\",\"printf 'Hello world'\",\"printf \\\"Hello world\\\"\",\"printf 'Hello, world!'\",\"printf 'Hello, world.'\"]}","done":true}"#
+    ));
+    let provider = LocalCommandInference::new(&origin, "test-model".into()).unwrap();
+    let commands = provider
+        .predict_commands("printf 'Heol l wrod'", 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        commands,
+        [
+            "printf 'Hello world'",
+            "printf 'Hello, world!'",
+            "printf 'Hello, world.'"
+        ]
+    );
+    worker.join().unwrap();
+}
+
+#[tokio::test]
+async fn corrects_a_quoted_message_and_preserves_its_shell_wrapper() {
+    let (origin, worker) = mock_server(concat!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+        r#"{"response":"{\"commands\":[\"Heol l wrod\",\"Hello world\",\"Hello, world!\",\"Hello, world's friend.\"]}","done":true}"#
+    ));
+    let provider = LocalCommandInference::new(&origin, "test-model".into()).unwrap();
+    let commands = provider
+        .predict_commands("echo 'Heol l wrod '", 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        commands,
+        [
+            "echo 'Hello world '",
+            "echo 'Hello, world! '",
+            "echo 'Hello, world'\\''s friend. '"
+        ]
+    );
+    assert_eq!(worker.join().unwrap()["prompt"], "Heol l wrod");
+}
+
+#[tokio::test]
+async fn corrects_plain_echo_without_adding_quotes_or_shell_syntax() {
+    let (origin, worker) = mock_server(concat!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+        r#"{"response":"{\"commands\":[\"Heol l Wrod\",\"Hello world!\",\"Hello world\",\"Hello, world.\"]}","done":true}"#
+    ));
+    let provider = LocalCommandInference::new(&origin, "test-model".into()).unwrap();
+    let commands = provider
+        .predict_commands("echo Heol l Wrod", 3)
+        .await
+        .unwrap();
+    assert_eq!(commands, ["echo Hello world", "echo Hello, world."]);
+    assert_eq!(worker.join().unwrap()["prompt"], "Heol l Wrod");
+    assert!(equivalent_prediction(
+        "echo Heol l Wrod",
+        "echo \"Heol l Wrod\""
+    ));
 }
 
 #[test]

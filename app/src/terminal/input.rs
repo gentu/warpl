@@ -3,6 +3,8 @@ pub mod buffer_model;
 mod classic;
 mod cli_agent;
 mod cloud_mode_v2_history_menu;
+#[cfg(not(target_family = "wasm"))]
+mod command_predictions;
 mod common;
 pub mod conversations;
 pub mod decorations;
@@ -1186,6 +1188,11 @@ pub enum InputAction {
     ClearScreen,
     SelectAndRefreshVoltron(VoltronItem),
     ShowAiCommandSearch,
+    #[cfg(not(target_family = "wasm"))]
+    ApplyCommandPrediction {
+        prefix: String,
+        command: String,
+    },
     /// Open the completions menu if the cursor is in a valid position to generate completion
     /// suggestions.
     MaybeOpenCompletionSuggestions,
@@ -1747,6 +1754,8 @@ pub struct Input {
     completions_abort_handle: Option<AbortHandle>,
     decorations_future_handle: Option<SpawnedFutureHandle>,
     autosuggestions_abort_handle: Option<AbortHandle>,
+    #[cfg(not(target_family = "wasm"))]
+    command_predictions: command_predictions::CommandPredictions,
 
     pub prompt_render_helper: PromptRenderHelper,
     prompt_type: ModelHandle<PromptType>,
@@ -4155,6 +4164,8 @@ impl Input {
             last_word_insertion,
             decorations_future_handle: None,
             autosuggestions_abort_handle: None,
+            #[cfg(not(target_family = "wasm"))]
+            command_predictions: Default::default(),
             completions_abort_handle: None,
             menu_positioning_provider,
             universal_developer_input_button_bar,
@@ -10151,17 +10162,7 @@ impl Input {
     fn maybe_generate_autosuggestion(&mut self, ctx: &mut ViewContext<Self>) {
         let editor = self.editor.as_ref(ctx);
 
-        #[cfg(not(target_family = "wasm"))]
-        let prefer_local_ai = {
-            let settings = AISettings::as_ref(ctx);
-            settings.is_local_inference_allowed(ctx)
-                && settings.ollama_completion_first()
-                && !settings.ollama_completion_model().is_empty()
-        };
-        #[cfg(target_family = "wasm")]
-        let prefer_local_ai = false;
-
-        let should_generate_autosuggestion = (!editor.active_autosuggestion() || prefer_local_ai)
+        let should_generate_autosuggestion = !editor.active_autosuggestion()
             && self.enable_autosuggestions_setting
             && !self.ai_input_model.as_ref(ctx).is_ai_input_enabled();
 
@@ -10190,27 +10191,11 @@ impl Input {
         self.abort_latest_autosuggestion_future();
 
         #[cfg(not(target_family = "wasm"))]
-        let settings = AISettings::as_ref(ctx);
-        #[cfg(not(target_family = "wasm"))]
-        let local_model = settings.ollama_completion_model();
-        #[cfg(not(target_family = "wasm"))]
-        let local_completion_configured = !local_model.is_empty();
+        let use_hosted_prediction = AISettings::as_ref(ctx).ollama_completion_model().is_empty();
         #[cfg(target_family = "wasm")]
-        let local_completion_configured = false;
-        #[cfg(not(target_family = "wasm"))]
-        let local_completion_enabled = local_completion_configured
-            && AISettings::as_ref(ctx).is_local_inference_allowed(ctx)
-            && self
-                .editor
-                .as_ref(ctx)
-                .single_cursor_at_buffer_end(false, ctx)
-            && !self.editor.as_ref(ctx).has_marked_text(ctx);
-        #[cfg(not(target_family = "wasm"))]
-        let local_completion_first = local_completion_enabled && settings.ollama_completion_first();
-        #[cfg(not(target_family = "wasm"))]
-        let local_url = local_completion_enabled.then(|| settings.ollama_url());
+        let use_hosted_prediction = true;
 
-        if !local_completion_configured
+        if use_hosted_prediction
             && FeatureFlag::PartialNextCommandSuggestions.is_enabled()
             && is_next_command_enabled(ctx)
         {
@@ -10284,24 +10269,6 @@ impl Input {
         let abort_handle = ctx
             .spawn_abortable(
                 async move {
-                    #[cfg(not(target_family = "wasm"))]
-                    let local_completion = || async {
-                        use crate::server::server_api::local_command_inference::LocalCommandInference;
-                        LocalCommandInference::new(local_url.as_deref()?, local_model.clone())
-                            .ok()?
-                            .complete(&buffer_text)
-                            .await
-                            .filter(|suggestion| !ignored_suggestions.contains(suggestion))
-                    };
-
-                    #[cfg(not(target_family = "wasm"))]
-                    if local_completion_first && let Some(suggestion) = local_completion().await {
-                        return AutoSuggestionResult {
-                            buffer_text,
-                            autosuggestion_result: Some(suggestion),
-                        };
-                    }
-
                     #[cfg(feature = "local_fs")]
                     // First, use rich history to find commands with a matching prefix that were run
                     // in a similar context, taking into account the most recent block run.
@@ -10412,42 +10379,15 @@ impl Input {
                                     s.replacement()
                                 )
                             })
-                            .find(|suggestion| {
-                                (!local_completion_configured
-                                    || (suggestion.starts_with(&buffer_text)
-                                        && suggestion.len() > buffer_text.len()))
-                                    && !ignored_suggestions.contains(suggestion)
-                            })
+                            .find(|suggestion| !ignored_suggestions.contains(suggestion))
                     });
-
-                    #[cfg(not(target_family = "wasm"))]
-                    let autosuggestion = match autosuggestion {
-                        None if local_completion_enabled && !local_completion_first => {
-                            local_completion().await
-                        }
-                        suggestion => suggestion,
-                    };
 
                     AutoSuggestionResult {
                         buffer_text,
                         autosuggestion_result: autosuggestion,
                     }
                 },
-                move |input, result, ctx| {
-                    if !local_completion_configured
-                        || (input.active_block_session_id() == Some(session_id)
-                            && input.editor.as_ref(ctx).single_cursor_at_buffer_end(false, ctx)
-                            && !input.editor.as_ref(ctx).has_marked_text(ctx))
-                    {
-                        input.on_autosuggestion_result(result, ctx);
-                        if local_completion_configured {
-                            log::debug!(
-                                "Shell autosuggestion active: {}",
-                                input.editor.as_ref(ctx).active_autosuggestion()
-                            );
-                        }
-                    }
-                },
+                move |input, result, ctx| input.on_autosuggestion_result(result, ctx),
                 move |_, _| {
                     if let Some(session) = completion_session {
                         session.cancel_active_commands();
@@ -10785,6 +10725,9 @@ impl Input {
 
         match event {
             EditorEvent::Edited(edit_origin) => {
+                #[cfg(not(target_family = "wasm"))]
+                self.refresh_command_predictions(*edit_origin == EditOrigin::UserTyped, ctx);
+
                 // We should ideally be handling all `Edited` events, not just those that are
                 // marked EditOrigin. However, we receive the notification that the block has
                 // completed, in the same event we clear the input box per-command. Due to how
@@ -11427,6 +11370,9 @@ impl Input {
                 }
             }
             EditorEvent::SelectionChanged => {
+                #[cfg(not(target_family = "wasm"))]
+                self.command_prediction_cursor_changed(ctx);
+
                 let mode = self.suggestions_mode_model.as_ref(ctx).mode().clone();
                 let is_completion_suggestions =
                     matches!(mode, InputSuggestionsMode::CompletionSuggestions { .. });
@@ -16931,6 +16877,10 @@ impl TypedActionView for Input {
                 self.select_and_refresh_voltron(*feature_name, ctx);
             }
             InputAction::ShowAiCommandSearch => self.show_ai_command_search(ctx),
+            #[cfg(not(target_family = "wasm"))]
+            InputAction::ApplyCommandPrediction { prefix, command } => {
+                self.apply_command_prediction(prefix, command, ctx)
+            }
             InputAction::MaybeOpenCompletionSuggestions => {
                 self.maybe_open_completion_suggestions(ctx);
             }

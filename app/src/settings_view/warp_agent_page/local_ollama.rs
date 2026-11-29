@@ -1,13 +1,14 @@
 use settings::Setting;
 use warpui::elements::{Flex, ParentElement};
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
-use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{AppContext, Element, SingletonEntity, ViewContext, ViewHandle};
 
 use super::{WarpAgentPageAction, WarpAgentPageView};
 use crate::appearance::Appearance;
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions};
-use crate::server::server_api::local_command_inference::is_valid_ollama_url;
+use crate::server::server_api::local_command_inference::{
+    MAX_COMMAND_SUGGESTIONS, is_valid_ollama_url,
+};
 use crate::settings::AISettings;
 use crate::settings_view::settings_page::{
     LocalOnlyIconState, SettingsWidget, ToggleState, render_body_item,
@@ -18,6 +19,7 @@ use crate::view_components::DismissibleToast;
 enum Field {
     Url,
     CommandModel,
+    CompletionSuggestions,
     CompletionModel,
 }
 
@@ -26,7 +28,8 @@ impl Field {
         match self {
             Self::Url => "Ollama server URL",
             Self::CommandModel => "Command Search model",
-            Self::CompletionModel => "Autocomplete model",
+            Self::CompletionSuggestions => "AI command predictions",
+            Self::CompletionModel => "AI command prediction model",
         }
     }
 
@@ -34,17 +37,24 @@ impl Field {
         match self {
             Self::Url => settings.ollama_url(),
             Self::CommandModel => settings.ollama_command_model(),
+            Self::CompletionSuggestions => (*settings.local_ollama_completion_suggestions)
+                .min(MAX_COMMAND_SUGGESTIONS)
+                .to_string(),
             Self::CompletionModel => settings.ollama_completion_model_override(),
         }
     }
 
-    fn description(self) -> &'static str {
+    fn description(self) -> String {
         match self {
-            Self::Url => "A numeric loopback address such as http://127.0.0.1:11434.",
+            Self::Url => "A numeric loopback address such as http://127.0.0.1:11434.".to_owned(),
             Self::CommandModel => {
                 "Enter an installed Ollama model name. Leave blank to disable local Command Search."
+                    .to_owned()
             }
-            Self::CompletionModel => "Leave blank to use the Command Search model.",
+            Self::CompletionSuggestions => {
+                format!("Number shown below the command input (0–{MAX_COMMAND_SUGGESTIONS}).")
+            }
+            Self::CompletionModel => "Leave blank to use the Command Search model.".to_owned(),
         }
     }
 
@@ -62,7 +72,9 @@ impl Field {
 
             let raw = editor.as_ref(ctx).buffer_text(ctx);
             let value = raw.trim().to_owned();
+            let count = value.parse::<usize>().unwrap_or(usize::MAX);
             let valid = match self {
+                Self::CompletionSuggestions => count <= MAX_COMMAND_SUGGESTIONS,
                 Self::Url => is_valid_ollama_url(&value),
                 Self::CommandModel | Self::CompletionModel => {
                     value.len() <= 256 && !value.chars().any(char::is_control)
@@ -70,20 +82,22 @@ impl Field {
             };
             let error = if !valid {
                 Some(match self {
-                    Self::Url => "Enter a numeric loopback HTTP or HTTPS origin, such as http://127.0.0.1:11434.",
-                    Self::CommandModel | Self::CompletionModel => "Enter a single Ollama model name of up to 256 bytes.",
+                    Self::CompletionSuggestions => format!("Enter a whole number from 0 to {MAX_COMMAND_SUGGESTIONS}."),
+                    Self::Url => "Enter a numeric loopback HTTP or HTTPS origin, such as http://127.0.0.1:11434.".to_owned(),
+                    Self::CommandModel | Self::CompletionModel => "Enter a single Ollama model name of up to 256 bytes.".to_owned(),
                 })
             } else {
                 AISettings::handle(ctx).update(ctx, |settings, ctx| match self {
                     Self::Url => settings.local_ollama_url.set_value(Some(value), ctx),
                     Self::CommandModel => settings.local_ollama_command_model.set_value(Some(value), ctx),
+                    Self::CompletionSuggestions => settings.local_ollama_completion_suggestions.set_value(count, ctx),
                     Self::CompletionModel => settings.local_ollama_completion_model.set_value(Some(value), ctx),
-                }).err().map(|_| "Couldn't save the Ollama setting.")
+                }).err().map(|_| "Couldn't save the Ollama setting.".to_owned())
             };
             if let Some(error) = error {
                 let window_id = ctx.window_id();
                 crate::ToastStack::handle(ctx).update(ctx, |stack, ctx| {
-                    stack.add_ephemeral_toast(DismissibleToast::error(error.to_owned()), window_id, ctx);
+                    stack.add_ephemeral_toast(DismissibleToast::error(error), window_id, ctx);
                 });
             }
             let effective = self.value(AISettings::as_ref(ctx));
@@ -96,16 +110,19 @@ impl Field {
 }
 
 pub(super) struct LocalOllamaWidget {
-    fields: [(Field, ViewHandle<EditorView>); 3],
-    priority_switch: SwitchStateHandle,
+    fields: [(Field, ViewHandle<EditorView>); 4],
 }
 
 impl LocalOllamaWidget {
     pub(super) fn new(ctx: &mut ViewContext<WarpAgentPageView>) -> Self {
         Self {
-            fields: [Field::Url, Field::CommandModel, Field::CompletionModel]
-                .map(|field| (field, field.editor(ctx))),
-            priority_switch: SwitchStateHandle::default(),
+            fields: [
+                Field::Url,
+                Field::CommandModel,
+                Field::CompletionModel,
+                Field::CompletionSuggestions,
+            ]
+            .map(|field| (field, field.editor(ctx))),
         }
     }
 }
@@ -114,15 +131,10 @@ impl SettingsWidget for LocalOllamaWidget {
     type View = WarpAgentPageView;
 
     fn search_terms(&self) -> &str {
-        "local ollama server url command search model autocomplete priority ghost text"
+        "local ollama server url command search model suggestion count autocomplete command predictions corrections"
     }
 
-    fn render(
-        &self,
-        _: &Self::View,
-        appearance: &Appearance,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
+    fn render(&self, _: &Self::View, appearance: &Appearance, _: &AppContext) -> Box<dyn Element> {
         let mut rows = Flex::column().with_spacing(12.);
         for (field, editor) in &self.fields {
             let input = appearance
@@ -141,30 +153,9 @@ impl SettingsWidget for LocalOllamaWidget {
                 ToggleState::Enabled,
                 appearance,
                 input,
-                Some(field.description().to_owned()),
+                Some(field.description()),
             ));
         }
-        let first = AISettings::as_ref(app).ollama_completion_first();
-        let toggle = appearance
-            .ui_builder()
-            .switch(self.priority_switch.clone())
-            .check(first)
-            .build()
-            .on_click(move |ctx, _, _| {
-                ctx.dispatch_typed_action(WarpAgentPageAction::SetLocalOllamaCompletionFirst(
-                    !first,
-                ))
-            })
-            .finish();
-        rows.add_child(render_body_item::<WarpAgentPageAction>(
-            "Prefer Ollama autocomplete".to_owned(),
-            None,
-            LocalOnlyIconState::Hidden,
-            ToggleState::Enabled,
-            appearance,
-            toggle,
-            Some("Try Ollama before history and native completions.".to_owned()),
-        ));
         rows.finish()
     }
 }

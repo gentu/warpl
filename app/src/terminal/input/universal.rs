@@ -88,6 +88,8 @@ impl Input {
                 )
                 .finish(),
         );
+        #[cfg(not(target_family = "wasm"))]
+        column.add_children(self.render_command_predictions(&model, appearance, app));
         column.add_child(ChildView::new(&self.universal_developer_input_button_bar).finish());
 
         if matches!(input_mode, InputMode::PinnedToTop)

@@ -12,6 +12,8 @@ const MAX_PROMPT_BYTES: usize = 4096;
 const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 const MAX_COMMAND_BYTES: usize = 1024;
 
+pub(crate) const MAX_COMMAND_SUGGESTIONS: usize = 5;
+
 type GenerationError = GenerateCommandsFromNaturalLanguageError;
 
 #[derive(Clone)]
@@ -22,60 +24,29 @@ pub(crate) struct LocalCommandInference {
 }
 
 impl LocalCommandInference {
-    pub(crate) async fn complete(&self, prefix: &str) -> Option<String> {
+    pub(crate) async fn predict(&self, prefix: &str, count: usize) -> Option<Vec<String>> {
         if !completion_input_is_allowed(prefix)
             || !secret_redaction::find_secrets_in_text(prefix).is_empty()
         {
             return None;
         }
-        warpui::r#async::Timer::after(Duration::from_millis(300)).await;
+        warpui::r#async::Timer::after(Duration::from_millis(350)).await;
 
-        // Keep the slot until the HTTP request finishes even if the editor cancels
-        // its consumer. New requests never queue behind abandoned generations.
+        // Keep the slot until HTTP finishes even if an edit cancels the UI's consumer.
         static IN_FLIGHT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-        let permit = IN_FLIGHT.try_acquire().ok()?;
-        let prefix = prefix.to_owned();
+        let permit = tokio::time::timeout(Duration::from_secs(2), IN_FLIGHT.acquire())
+            .await
+            .ok()?
+            .ok()?;
         let provider = self.clone();
-        let result = tokio::spawn(async move {
+        let prefix = prefix.to_owned();
+        tokio::spawn(async move {
             let _permit = permit;
-            tokio::time::timeout(Duration::from_secs(2), async {
-                log::debug!("Local Ollama completion requested");
-                let body = provider.request(
-                    &prefix,
-                    concat!(
-                        "You are shell autocomplete. Append text that makes the partial command useful. ",
-                        "Never return the input unchanged. Keep the exact prefix, including spaces. Close any open quotes if appropriate. ",
-                        "Examples: \"echo hel\" -> \"echo hello\"; \"printf 'Hello, wor\" -> \"printf 'Hello, world'\". ",
-                        "Return JSON with one command field containing the complete command. Do not add a second command.",
-                    ),
-                    40,
-                    Duration::from_secs(2),
-                ).await.ok()?;
-                if let Some(command) = parse_generated_command(&body)
-                    && completion_suffix(&prefix, &command).is_some()
-                {
-                    log::debug!("Local Ollama completion accepted");
-                    return Some(command);
-                }
-
-                // Some instruction models repeat input formatted as a bare command.
-                let prompt = format!(
-                    "Finish typing this incomplete shell command by appending useful characters. Preserve every original character. The incomplete command is {}. What is the complete command?",
-                    json!(prefix),
-                );
-                let body = provider.request(
-                    &prompt,
-                    "You are a shell command autocomplete engine. Return a JSON object with one command property. For example, an incomplete command of \"git log --onel\" becomes \"git log --oneline\".",
-                    40,
-                    Duration::from_secs(2),
-                ).await.ok()?;
-                let candidate = parse_generated_command(&body)
-                    .filter(|command| completion_suffix(&prefix, command).is_some());
-                log::debug!("Local Ollama completion retry yielded a usable suggestion: {}", candidate.is_some());
-                candidate
-            }).await.ok().flatten()
-        }).await.ok()?;
-        result
+            provider.predict_commands(&prefix, count).await.ok()
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     pub(crate) fn new(base: &str, model: String) -> Result<Self, GenerationError> {
@@ -113,10 +84,10 @@ impl LocalCommandInference {
         if prompt.trim().is_empty() || prompt.len() > MAX_PROMPT_BYTES {
             return Err(GenerationError::BadPrompt);
         }
-
         let body = self.request(
             prompt,
             "Return one JSON object with a command field that contains one shell command and no explanation.",
+            command_format(),
             128,
             Duration::from_secs(15),
         ).await?;
@@ -124,10 +95,105 @@ impl LocalCommandInference {
         Ok(AIGeneratedCommand::from_local_translation(command))
     }
 
+    async fn predict_commands(
+        &self,
+        prompt: &str,
+        count: usize,
+    ) -> Result<Vec<String>, GenerationError> {
+        let count = count.clamp(1, MAX_COMMAND_SUGGESTIONS);
+        let literal = simple_echo_literal(prompt);
+        let (request_prompt, instruction) = if let Some((literal, _)) = literal {
+            (
+                literal.trim().to_owned(),
+                concat!(
+                    "Correct the whole message. Do not keep an out-of-place word just because it is in the dictionary. ",
+                    r#"Example: Helo word -> {"commands":["Hello world","Hello, world!"]}. "#,
+                    r#"Example: Good mourning -> {"commands":["Good morning","Good morning!"]}. "#,
+                    "Output only a JSON object with a commands array."
+                ).to_owned(),
+            )
+        } else {
+            (
+                format!("Partial command: {}", json!(prompt)),
+                format!(
+                    "{} Return up to {count} complete alternatives as JSON with a commands array. Do not repeat the input exactly.",
+                    concat!(
+                        "You are a predictive shell command editor. Finish or fix the partial command. ",
+                        "Keep its intended program, arguments and quotes. Never propose a different task. ",
+                        r#"Example: Partial command: "gti sta" -> {"commands":["git status","git status --short","git status --branch"]}. "#,
+                        r#"Example: Partial command: "printf 'Good mor" -> {"commands":["printf 'Good morning\n'"]}."#
+                    )
+                ),
+            )
+        };
+        let format = json!({
+            "type": "object",
+            "properties": {
+                "commands": {"type": "array", "items": {"type": "string"}, "maxItems": count}
+            },
+            "required": ["commands"],
+            "additionalProperties": false
+        });
+        let body = self
+            .request(
+                &request_prompt,
+                &instruction,
+                format,
+                64 * count,
+                Duration::from_secs(3),
+            )
+            .await?;
+        let response = response_text(&body).ok_or(GenerationError::AiProviderError)?;
+        let alternatives: Alternatives =
+            serde_json::from_str(&response).map_err(|_| GenerationError::AiProviderError)?;
+        let mut commands = Vec::with_capacity(count);
+        for command in alternatives.commands {
+            let command = if let Some((original, quoted)) = literal {
+                if command.trim().is_empty()
+                    || command.starts_with('-')
+                    || command.split_whitespace().eq(original.split_whitespace())
+                    || (!quoted && !is_plain_echo_text(&command))
+                {
+                    continue;
+                }
+                if quoted {
+                    let leading = &original[..original.len() - original.trim_start().len()];
+                    let trailing = &original[original.trim_end().len()..];
+                    let correction = command.trim().replace('\'', "'\\''");
+                    format!("echo '{leading}{correction}{trailing}'")
+                } else {
+                    format!("echo {}", command.trim())
+                }
+            } else {
+                command
+            };
+            let trimmed = command.trim_matches(' ');
+            if is_valid_command(&command)
+                && !equivalent_prediction(trimmed, prompt.trim())
+                && !trimmed.starts_with('#')
+                && !trimmed.contains(['|', ';', '&', '<', '>', '`', '$'])
+                && !commands
+                    .iter()
+                    .any(|candidate: &String| equivalent_prediction(candidate, trimmed))
+            {
+                commands.push(trimmed.to_owned());
+                if commands.len() == count {
+                    break;
+                }
+            }
+        }
+        if commands.is_empty() {
+            return Err(GenerationError::AiProviderError);
+        }
+
+        Ok(commands)
+    }
+
     async fn request(
         &self,
         prompt: &str,
         instruction: &str,
+        format: serde_json::Value,
         max_tokens: usize,
         timeout: Duration,
     ) -> Result<Vec<u8>, GenerationError> {
@@ -138,12 +204,7 @@ impl LocalCommandInference {
             .json(&json!({
                 "model": self.model,
                 "system": instruction,
-                "format": {
-                    "type": "object",
-                    "properties": {"command": {"type": "string"}},
-                    "required": ["command"],
-                    "additionalProperties": false
-                },
+                "format": format,
                 "prompt": prompt,
                 "stream": false,
                 "think": false,
@@ -183,11 +244,10 @@ fn completion_input_is_allowed(prefix: &str) -> bool {
     let Some(program) = words.next() else {
         return false;
     };
-    (4..=256).contains(&prefix.len())
+    (3..=256).contains(&prefix.len())
         && program
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-        && words.next().is_some()
         && !prefix.contains(['=', '|', ';', '&', '<', '>', '`', '$'])
         && !prefix.chars().any(char::is_control)
         && ![
@@ -212,12 +272,6 @@ fn completion_input_is_allowed(prefix: &str) -> bool {
         ]
         .iter()
         .any(|pattern| lower.contains(pattern))
-}
-
-fn completion_suffix<'a>(prefix: &str, command: &'a str) -> Option<&'a str> {
-    let suffix = command.strip_prefix(prefix)?;
-    (!suffix.trim().is_empty() && !suffix.contains(['|', ';', '&', '<', '>', '`', '$']))
-        .then_some(suffix)
 }
 
 fn generation_endpoint(base: &str) -> Option<Url> {
@@ -255,24 +309,84 @@ struct Translation {
     command: String,
 }
 
-fn parse_generated_command(body: &[u8]) -> Option<String> {
-    let result: GenerateResponse = serde_json::from_slice(body).ok()?;
-    if !result.done || result.done_reason.as_deref() == Some("length") {
-        return None;
-    }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Alternatives {
+    commands: Vec<String>,
+}
 
-    let Translation { command } = serde_json::from_str(&result.response).ok()?;
-    if command.trim().is_empty()
-        || command.len() > MAX_COMMAND_BYTES
-        || command.contains("```")
-        || command.contains("{{")
-        || command.chars().any(|c| {
+fn command_format() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {"command": {"type": "string"}},
+        "required": ["command"],
+        "additionalProperties": false
+    })
+}
+
+fn response_text(body: &[u8]) -> Option<String> {
+    let result: GenerateResponse = serde_json::from_slice(body).ok()?;
+    (result.done && result.done_reason.as_deref() != Some("length")).then_some(result.response)
+}
+
+fn parse_generated_command(body: &[u8]) -> Option<String> {
+    let Translation { command } = serde_json::from_str(&response_text(body)?).ok()?;
+    is_valid_command(&command).then_some(command)
+}
+
+fn simple_echo_literal(command: &str) -> Option<(&str, bool)> {
+    let text = command.trim().strip_prefix("echo ")?.trim_start();
+    if let Some(literal) = text
+        .strip_prefix('\'')
+        .and_then(|text| text.strip_suffix('\''))
+    {
+        return (!literal.contains('\'')
+            && !literal.starts_with('-')
+            && !literal.trim().is_empty())
+        .then_some((literal, true));
+    }
+    is_plain_echo_text(text).then_some((text, false))
+}
+
+fn is_plain_echo_text(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | ',' | '.' | '-'))
+        && !text.trim_start().starts_with('-')
+}
+
+fn plain_echo_output(command: &str) -> Option<&str> {
+    let text = command.trim().strip_prefix("echo ")?.trim_start();
+    let literal = text
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .or_else(|| {
+            text.strip_prefix('\'')
+                .and_then(|inner| inner.strip_suffix('\''))
+        })
+        .unwrap_or(text);
+    is_plain_echo_text(literal).then_some(literal)
+}
+
+fn equivalent_prediction(first: &str, second: &str) -> bool {
+    // POSIX quoting equivalence here is only a duplicate filter, not a safety
+    // or shell validity check. An unfinished quote cannot be normalized.
+    first == second
+        || matches!((plain_echo_output(first), plain_echo_output(second)),
+            (Some(first), Some(second)) if first.split_whitespace().eq(second.split_whitespace()))
+        || matches!((shell_words::split(first), shell_words::split(second)),
+            (Ok(first), Ok(second)) if first == second)
+}
+
+fn is_valid_command(command: &str) -> bool {
+    !command.trim().is_empty()
+        && command.len() <= MAX_COMMAND_BYTES
+        && !command.contains("```")
+        && !command.contains("{{")
+        && !command.chars().any(|c| {
             c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
-    {
-        return None;
-    }
-    Some(command)
 }
 
 #[cfg(test)]

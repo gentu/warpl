@@ -2548,8 +2548,6 @@ impl Entity for WarpAgentPageView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum WarpAgentPageAction {
-    #[cfg(not(target_family = "wasm"))]
-    SetLocalOllamaCompletionFirst(bool),
     OpenUrl(String),
     SetVoiceInputToggleKey(VoiceInputToggleKey),
     SetVoiceInputLanguage(String),
@@ -2614,15 +2612,6 @@ impl TypedActionView for WarpAgentPageView {
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         match action {
-            #[cfg(not(target_family = "wasm"))]
-            WarpAgentPageAction::SetLocalOllamaCompletionFirst(value) => {
-                AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                    let _ = settings
-                        .local_ollama_completion_first
-                        .set_value(Some(*value), ctx);
-                });
-                ctx.notify();
-            }
             WarpAgentPageAction::OpenUrl(url) => {
                 ctx.open_url(url.as_str());
             }

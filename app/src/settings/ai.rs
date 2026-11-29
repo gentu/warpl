@@ -1252,6 +1252,16 @@ define_settings_group!(AISettings, settings: [
         toml_path: "agents.local_ollama.command_model",
         description: "Ollama model for natural-language command search.",
     },
+    local_ollama_completion_suggestions: LocalOllamaCompletionSuggestions {
+        type: usize,
+        default: 3,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "agents.local_ollama.completion_suggestions",
+        description: "Maximum number of Ollama predictions below the command input. Zero disables predictions.",
+    },
     local_ollama_completion_model: LocalOllamaCompletionModel {
         type: Option<String>,
         default: None,
@@ -1260,7 +1270,7 @@ define_settings_group!(AISettings, settings: [
         surface: settings::SettingSurfaces::GUI,
         private: false,
         toml_path: "agents.local_ollama.completion_model",
-        description: "Ollama model for inline command completion.",
+        description: "Ollama model for command predictions and corrections.",
     },
     local_ollama_completion_first: LocalOllamaCompletionFirst {
         type: Option<bool>,
@@ -1270,7 +1280,7 @@ define_settings_group!(AISettings, settings: [
         surface: settings::SettingSurfaces::GUI,
         private: false,
         toml_path: "agents.local_ollama.completion_first",
-        description: "Whether to try Ollama before native command autosuggestions.",
+        description: "Deprecated. AI command predictions now appear below the input.",
     },
     // This field should not be referenced directly to lookup active AI enablement -- use the
     // `is_active_ai_enabled()` getter.
@@ -2356,14 +2366,6 @@ impl AISettings {
         } else {
             model
         }
-    }
-
-    pub(crate) fn ollama_completion_first(&self) -> bool {
-        self.local_ollama_completion_first
-            .value()
-            .unwrap_or_else(|| {
-                std::env::var("WARP_LOCAL_COMPLETION_PRIORITY").is_ok_and(|value| value == "ai")
-            })
     }
 
     pub(crate) fn is_local_inference_allowed(&self, app: &AppContext) -> bool {
