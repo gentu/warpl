@@ -228,6 +228,24 @@ pub enum QueueItem {
 }
 
 impl QueueItem {
+    fn is_preference_sync(&self) -> bool {
+        let preference_format = GenericStringObjectFormat::Json(JsonObjectType::Preference);
+        match self {
+            Self::CreateObject { object_type, .. } => {
+                *object_type == ObjectType::GenericStringObject(preference_format)
+            }
+            Self::BulkCreateGenericStringObjects { objects, .. } => objects
+                .iter()
+                .all(|object| object.format == preference_format),
+            Self::UpdateCloudPreferences { .. } => true,
+            Self::RecordObjectAction {
+                id_and_type: CloudObjectTypeAndId::GenericStringObject { object_type, .. },
+                ..
+            } => *object_type == preference_format,
+            _ => false,
+        }
+    }
+
     pub fn from_cached_objects(
         objects: impl Iterator<Item = Box<dyn CloudObject>>,
     ) -> Vec<QueueItem> {
@@ -719,10 +737,13 @@ impl SyncQueue {
         let object_client = self.object_client.clone();
 
         // Find the first update to an object that is not dependent on other queue items.
-        if let Some(idx) = self.queue.iter().position(|(item_id, _item)| {
-            self.queue_dependencies
-                .get(item_id)
-                .is_some_and(HashSet::is_empty)
+        let preferences_only = warp_core::channel::ChannelState::restricted_warp_services();
+        if let Some(idx) = self.queue.iter().position(|(item_id, item)| {
+            (!preferences_only || item.is_preference_sync())
+                && self
+                    .queue_dependencies
+                    .get(item_id)
+                    .is_some_and(HashSet::is_empty)
         }) {
             let (dequeued_item_id, dequeued_item) = self.queue.remove(idx);
             self.queue_dependencies.remove(&dequeued_item_id);

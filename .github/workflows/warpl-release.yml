@@ -45,10 +45,13 @@ jobs:
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp target/release/warp-oss "$app/Contents/MacOS/warp-oss"
           ditto resources/bundled "$app/Contents/Resources/bundled"
+          cp app/channels/oss/icon/no-padding/Warpl.icns "$app/Contents/Resources/"
           cp LICENSE-AGPL LICENSE-MIT "$app/Contents/Resources/"
           awk '/<\?xml/{emit=1} emit{sub(/^[[:space:]]+/, ""); print} /<\/plist>/{exit}' \
             app/src/bin/oss.rs > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
+          icon=$(plutil -extract CFBundleIconFile raw -o - "$app/Contents/Info.plist")
+          test -s "$app/Contents/Resources/$icon"
           test "$(lipo -archs "$app/Contents/MacOS/warp-oss")" = arm64
           codesign --force --sign - --timestamp=none "$app"
           codesign --verify --strict "$app"
@@ -93,7 +96,12 @@ jobs:
       - name: Package and verify
         run: |
           package=dist/Warpl-linux-x64
-          mkdir -p "$package/resources"
+          mkdir -p "$package/resources" "$package/share/applications" \
+            "$package/share/icons/hicolor/512x512/apps"
+          sed 's/^Exec=warp-terminal-oss /Exec=warp-oss /' \
+            app/channels/oss/dev.warp.WarpOss.desktop > "$package/share/applications/dev.warp.WarpOss.desktop"
+          install -m 644 app/channels/oss/icon/no-padding/512x512.png \
+            "$package/share/icons/hicolor/512x512/apps/dev.warp.WarpOss.png"
           install -m 755 target/release/warp-oss "$package/warp-oss"
           cp -R resources/bundled "$package/resources/"
           cp LICENSE-AGPL LICENSE-MIT "$package/"
@@ -117,6 +125,9 @@ jobs:
   windows-x64:
     runs-on: windows-2025
     timeout-minutes: 90
+    env:
+      CARGO_BIN_NAME: oss
+      WARP_APP_NAME: Warpl
     steps:
       - name: Check out source and model assets
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3

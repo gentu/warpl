@@ -77,3 +77,41 @@ pub struct UpdatedObjectInput {
     pub revision_ts: Time,
     pub uid: cynic::Id,
 }
+
+// The server uses the same resolver for settings and Drive. Select only the
+// fields required by preferences sync.
+#[derive(cynic::QueryFragment, Debug)]
+#[cynic(
+    graphql_type = "RootQuery",
+    variables = "GetUpdatedCloudObjectsVariables"
+)]
+pub struct GetUpdatedCloudPreferences {
+    #[arguments(input: $input, requestContext: $request_context)]
+    pub updated_cloud_objects: UpdatedCloudPreferencesResult,
+}
+
+crate::client::define_operation! {
+    get_updated_cloud_preferences(GetUpdatedCloudObjectsVariables) -> GetUpdatedCloudPreferences;
+}
+
+#[derive(cynic::InlineFragments, Debug)]
+#[cynic(graphql_type = "UpdatedCloudObjectsResult")]
+pub enum UpdatedCloudPreferencesResult {
+    UpdatedCloudObjectsOutput(UpdatedCloudPreferencesOutput),
+    UserFacingError(UserFacingError),
+    #[cynic(fallback)]
+    Unknown,
+}
+
+#[derive(cynic::QueryFragment, Debug)]
+#[cynic(graphql_type = "UpdatedCloudObjectsOutput")]
+pub struct UpdatedCloudPreferencesOutput {
+    pub deleted_object_uids: DeletedPreferenceUids,
+    pub generic_string_objects: Option<Vec<GenericStringObject>>,
+}
+
+#[derive(cynic::QueryFragment, Debug)]
+#[cynic(graphql_type = "DeletedObjectUids")]
+pub struct DeletedPreferenceUids {
+    pub generic_string_object_uids: Option<Vec<cynic::Id>>,
+}

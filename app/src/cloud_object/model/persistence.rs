@@ -1356,6 +1356,19 @@ impl CloudModel {
     /// updated by the server.
     pub fn get_versions_for_all_objects(&self, app: &AppContext) -> ObjectsToUpdate {
         let mut objects_to_update = ObjectsToUpdate::default();
+        let preferences_only = warp_core::channel::ChannelState::restricted_warp_services();
+        if preferences_only {
+            objects_to_update.generic_string_objects = self
+                .objects_by_id
+                .values()
+                .filter(|object| {
+                    let preference: Option<&CloudPreference> = (*object).into();
+                    preference.is_some()
+                })
+                .filter_map(|object| object.versions(app))
+                .collect();
+            return objects_to_update;
+        }
         for (versions, object_type) in self
             .objects_by_id
             .values()

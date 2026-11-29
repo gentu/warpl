@@ -32,6 +32,7 @@ pub struct ChannelState {
     additional_features: HashSet<FeatureFlag>,
 
     config: ChannelConfig,
+    restricted_warp_services: bool,
 }
 
 impl ChannelState {
@@ -41,6 +42,7 @@ impl ChannelState {
         Self {
             channel,
             additional_features: Default::default(),
+            restricted_warp_services: false,
             config: ChannelConfig {
                 app_id,
                 logfile_name: "".into(),
@@ -68,8 +70,18 @@ impl ChannelState {
         Self {
             channel,
             additional_features: Default::default(),
+            restricted_warp_services: false,
             config,
         }
+    }
+
+    pub fn with_restricted_warp_services(mut self) -> Self {
+        self.restricted_warp_services = true;
+        self
+    }
+
+    pub fn restricted_warp_services() -> bool {
+        CHANNEL_STATE.lock().restricted_warp_services
     }
 
     pub fn with_additional_features(mut self, overrides: &[FeatureFlag]) -> Self {

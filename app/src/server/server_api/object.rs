@@ -116,8 +116,8 @@ use warp_graphql::queries::get_cloud_object::{
     CloudObjectInput, CloudObjectResult, GetCloudObject, GetCloudObjectVariables,
 };
 use warp_graphql::queries::get_updated_cloud_objects::{
-    GetUpdatedCloudObjects, GetUpdatedCloudObjectsVariables, UpdatedCloudObjectsInput,
-    UpdatedCloudObjectsResult,
+    GetUpdatedCloudObjects, GetUpdatedCloudObjectsVariables, GetUpdatedCloudPreferences,
+    UpdatedCloudObjectsInput, UpdatedCloudObjectsResult, UpdatedCloudPreferencesResult,
 };
 use warp_graphql::subscriptions::get_warp_drive_updates::GetWarpDriveUpdates;
 use warp_graphql::subscriptions::start_graphql_streaming_operation;
@@ -714,6 +714,56 @@ impl ObjectClient for ServerApi {
         objects_to_update: ObjectsToUpdate,
         force_refresh: bool,
     ) -> Result<InitialLoadResponse> {
+        if ChannelState::restricted_warp_services() {
+            let known_preferences: std::collections::HashSet<_> = objects_to_update
+                .generic_string_objects
+                .iter()
+                .map(|object| object.uid.clone())
+                .collect();
+            let operation = GetUpdatedCloudPreferences::build(GetUpdatedCloudObjectsVariables {
+                input: UpdatedCloudObjectsInput {
+                    folders: None,
+                    force_refresh,
+                    generic_string_objects: Some(objects_to_update.generic_string_objects),
+                    notebooks: None,
+                    workflows: None,
+                },
+                request_context: get_request_context(),
+            });
+            let response = self.send_graphql_request(operation, None).await?;
+            let output = match response.updated_cloud_objects {
+                UpdatedCloudPreferencesResult::UpdatedCloudObjectsOutput(output) => output,
+                UpdatedCloudPreferencesResult::UserFacingError(error) => {
+                    return Err(anyhow!(get_user_facing_error_message(error)));
+                }
+                UpdatedCloudPreferencesResult::Unknown => {
+                    return Err(anyhow!("Unknown settings sync response"));
+                }
+            };
+            let mut result = InitialLoadResponse::default();
+            for object in output.generic_string_objects.into_iter().flatten() {
+                if matches!(
+                    object.format,
+                    warp_graphql::generic_string_object::GenericStringObjectFormat::JsonPreference
+                ) {
+                    parse_server_gso::<Preference, JsonSerializer>(
+                        &mut result.updated_generic_string_objects,
+                        GenericStringObjectFormat::Json(JsonObjectType::Preference),
+                        object,
+                    );
+                }
+            }
+            result.deleted_generic_string_objects = output
+                .deleted_object_uids
+                .generic_string_object_uids
+                .into_iter()
+                .flatten()
+                .filter(|uid| known_preferences.contains(uid))
+                .map(|uid| uid.into_inner().into())
+                .collect();
+            return Ok(result);
+        }
+
         log::info!("fetching updated cloud objects");
         if force_refresh {
             log::info!("forcing sync of all objects")

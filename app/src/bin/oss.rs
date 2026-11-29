@@ -20,7 +20,8 @@ fn main() -> Result<()> {
             autoupdate_config: None,
             mcp_static_config: None,
         },
-    );
+    )
+    .with_restricted_warp_services();
     if cfg!(debug_assertions) {
         state = state.with_additional_features(warp_core::features::DEBUG_FLAGS);
     }
@@ -40,6 +41,8 @@ embed_plist::embed_info_plist_bytes!(r#"
     <string>English</string>
     <key>CFBundleDisplayName</key>
     <string>Warpl</string>
+    <key>CFBundleIconFile</key>
+    <string>Warpl.icns</string>
     <key>CFBundleExecutable</key>
     <string>warp-oss</string>
     <key>CFBundleIdentifier</key>

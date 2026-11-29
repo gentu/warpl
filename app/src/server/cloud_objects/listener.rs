@@ -233,6 +233,10 @@ impl Listener {
     }
 
     fn start_listener(&mut self, ctx: &mut ModelContext<Self>) {
+        // The polling client syncs preferences without subscribing to all Drive events.
+        if warp_core::channel::ChannelState::restricted_warp_services() {
+            return;
+        }
         if !self.should_subscribe_to_updates {
             self.should_subscribe_to_updates = true;
             self.get_warp_drive_updates(ctx);

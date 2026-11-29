@@ -13,6 +13,11 @@ use crate::channel::{Channel, ChannelState};
 use crate::server::server_api::ServerApi;
 
 pub async fn get_current_changelog(server_api: Arc<ServerApi>) -> Result<Option<Changelog>> {
+    let channel = ChannelState::channel();
+    if matches!(channel, Channel::Integration | Channel::Oss) {
+        return Ok(None);
+    }
+
     let rand: String = {
         let mut rng = thread_rng();
         iter::repeat(())
@@ -21,8 +26,6 @@ pub async fn get_current_changelog(server_api: Arc<ServerApi>) -> Result<Option<
             .take(7)
             .collect()
     };
-
-    let channel = ChannelState::channel();
 
     if should_fetch_changelog_json(channel) {
         log::info!("Attempting to fetch changelog.json");

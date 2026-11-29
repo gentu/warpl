@@ -29,6 +29,12 @@ Warp’s native inline ghost text and Tab completion remain available. In the pr
 
 The local request uses the current command text without terminal output or history. It skips likely secrets using Warp’s configured secret rules and conservative heuristics. Requests debounce for 350 ms, wait up to two seconds for a shared request slot, and time out after three seconds of HTTP activity. Edits cancel obsolete UI requests. The client keeps the slot until the active HTTP request completes or times out.
 
+## Warp services
+
+Warpl retains Warp account login and settings sync. The settings poll requests the generic-object fields needed for preferences and submits revision IDs for known preferences only. The server schema groups preferences with other generic objects and provides no preference-type filter. Warpl discards other object types in the response and only applies deletions for known preferences. The shared Drive WebSocket is disabled. Cross-device updates use the existing periodic poll, normally about ten minutes apart.
+
+The Drive write queue sends preference changes only. Hosted AI entry points and upstream changelog requests are disabled. Other Warp-backed features and account metadata requests still exist, so this build does not enforce a process-wide network allowlist.
+
 ## Source map
 
 Network paths below are relative to the production origin `https://app.warp.dev` unless specified. Endpoints and policy can vary by channel. This is a static trace. It has no claim of exhaustive startup, shutdown, or background egress coverage.
