@@ -29,6 +29,21 @@ Warp’s native inline ghost text and Tab completion remain available. In the pr
 
 The local request uses the current command text without terminal output or history. It skips likely secrets using Warp’s configured secret rules and conservative heuristics. Requests debounce for 350 ms, wait up to two seconds for a shared request slot, and time out after three seconds of HTTP activity. Edits cancel obsolete UI requests. The client keeps the slot until the active HTTP request completes or times out.
 
+## Persistent terminal tabs
+
+On macOS and Linux, new local terminal tabs use tmux automatically when Warpl finds an executable. The vertical tab list shows **Terminal (tmux)** with an accent-colored icon and a small **tmux** badge. Without tmux, the regular terminal opens automatically. Choose **Terminal** from the new-session menu, or **New Standard Terminal Tab** in the Command Palette, to open a regular terminal with tmux installed. Hover either menu entry and choose **Make default** to select which mode the new-tab shortcut opens. Enable **Restore windows, tabs, and panes on startup** in Settings to reconnect to the same tmux session after restarting Warpl.
+
+Closing the tab leaves the tmux session running. Warpl hides the tmux status bar, reserves Ctrl+B for the shell, and enables mouse-wheel scrollback. To recover a detached session manually, run `tmux -L warpl-persistent list-sessions`, then `tmux -L warpl-persistent attach-session -t SESSION_NAME` in a terminal. Exit the shell inside tmux to end its session. These sessions survive app restarts while their tmux server stays alive. A machine reboot ends the running processes. When restoring a saved tmux tab whose session is gone, Warpl starts a fresh shell in that tab.
+
+tmux manages the shell input and scrollback inside persistent tabs. Warpl's native command blocks and inline AI editing are available in regular tabs. Jobs already running in regular tabs stay attached to their original terminals.
+
+### Remote SSH sessions
+
+New **Terminal (tmux)** tabs use remote tmux by default for interactive `ssh HOST` and `ssh user@host`. After SSH authentication, the remote shell attaches to or creates a tmux session named `warpl-ssh` if tmux is installed. Otherwise, it opens a normal login shell. Reconnect with the same SSH command to recover the remote session as long as its tmux server is still running.
+
+The automatic behavior requires a newly created tmux shell. SSH commands with arguments beyond the destination, noninteractive invocations, and hosts with a custom `RemoteCommand` or an incompatible session configuration use the regular OpenSSH client. Use SSH config for ports, jump hosts, and identity files if you want the automatic behavior. The standalone [helper](../script/warpl-ssh) can also be installed on your PATH for explicit use from other terminals.
+
+
 ## Warp services
 
 Warpl retains Warp account login and settings sync. The settings poll requests the generic-object fields needed for preferences and submits revision IDs for known preferences only. The server schema groups preferences with other generic objects and provides no preference-type filter. Warpl discards other object types in the response and only applies deletions for known preferences. The shared Drive WebSocket is disabled. Cross-device updates use the existing periodic poll, normally about ten minutes apart.

@@ -1708,6 +1708,8 @@ impl CanExecuteCommand {
 enum PendingCommand {
     InputBuffer,
     Exact(String),
+    #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+    Hidden(String),
 }
 
 pub struct Input {
@@ -7726,18 +7728,43 @@ impl Input {
             return;
         }
 
-        let command = match self.pending_command.as_ref() {
+        let (command, hidden) = match self.pending_command.as_ref() {
             Some(PendingCommand::Exact(command)) => {
                 let command = command.clone();
                 self.editor.update(ctx, |editor, ctx| {
                     editor.set_buffer_text(&command, ctx);
                 });
-                command
+                (command, false)
             }
-            Some(PendingCommand::InputBuffer) => self.get_command(ctx),
+            #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+            Some(PendingCommand::Hidden(command)) => (command.clone(), true),
+            Some(PendingCommand::InputBuffer) => (self.get_command(ctx), false),
             None => return,
         };
-        if !self.try_execute_command(&command, ctx) {
+        let did_execute = if hidden {
+            self.model
+                .lock()
+                .block_list_mut()
+                .active_block_mut()
+                .set_should_hide_command_grid(true);
+            let did_execute = self.try_execute_command_from_source(
+                &command,
+                CommandExecutionSource::User,
+                false,
+                ctx,
+            );
+            if !did_execute {
+                self.model
+                    .lock()
+                    .block_list_mut()
+                    .active_block_mut()
+                    .set_should_hide_command_grid(false);
+            }
+            did_execute
+        } else {
+            self.try_execute_command(&command, ctx)
+        };
+        if !did_execute {
             return;
         }
         self.pending_command = None;
@@ -13835,6 +13862,11 @@ impl Input {
         self.editor.update(ctx, |editor, ctx| {
             editor.set_buffer_text(command, ctx);
         });
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+    pub(crate) fn set_hidden_pending_command(&mut self, command: String) {
+        self.pending_command = Some(PendingCommand::Hidden(command));
     }
 
     fn should_enter_accept_completion_suggestion(&self, app: &AppContext) -> bool {

@@ -789,6 +789,105 @@ pub struct DraggedBorder {
     previous_mouse_location: Vector2F,
 }
 
+#[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+fn persistent_tmux_key(uuid: Uuid) -> String {
+    format!("persistent_tmux_session_{uuid}")
+}
+
+#[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+pub(crate) fn tmux_executable(app: &AppContext) -> Option<PathBuf> {
+    use warp_util::path::{resolve_executable, resolve_executable_in_path};
+
+    use crate::terminal::local_shell::LocalShellState;
+
+    let shell_path = LocalShellState::as_ref(app)
+        .local_shell_info()
+        .and_then(|shell| shell.get_path_env_var().as_deref());
+    shell_path
+        .and_then(|path| resolve_executable_in_path("tmux", path.as_ref()))
+        .or_else(|| resolve_executable("tmux"))
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            [
+                "/opt/homebrew/bin/tmux",
+                "/usr/local/bin/tmux",
+                "/usr/bin/tmux",
+            ]
+            .into_iter()
+            .find_map(resolve_executable)
+        })
+        .filter(|path| {
+            path.to_str()
+                .is_some_and(|path| !path.chars().any(char::is_control))
+        })
+        .map(|path| path.into_owned())
+}
+
+#[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+fn persistent_tmux_ssh_path() -> Option<&'static str> {
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::OnceLock;
+
+    static SSH_PATH: OnceLock<Option<String>> = OnceLock::new();
+    SSH_PATH
+        .get_or_init(|| {
+            let config = warp_core::paths::config_local_dir();
+            if !config.is_absolute() {
+                return None;
+            }
+            let directory = config.join("warpl-tmux-bin");
+            let directory_text = directory.to_str()?;
+            if directory_text.contains(':') || directory_text.chars().any(char::is_control) {
+                return None;
+            }
+            std::fs::create_dir_all(&directory).ok()?;
+            let mut script = tempfile::NamedTempFile::new_in(&directory).ok()?;
+            script
+                .write_all(include_bytes!("../../../script/warpl-ssh"))
+                .ok()?;
+            script
+                .as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o700))
+                .ok()?;
+            script.persist(directory.join("ssh")).ok()?;
+            Some(directory_text.to_owned())
+        })
+        .as_deref()
+}
+
+#[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+fn persistent_tmux_command(uuid: Uuid, executable: &str) -> String {
+    let session = format!("warpl-{uuid}");
+    let target = format!("'={session}'");
+    let executable = shell_words::quote(executable);
+    let client = format!("env -u TMUX {executable} -L warpl-persistent");
+    let ssh_environment = persistent_tmux_ssh_path()
+        .map(|directory| {
+            let directory = shell_words::quote(directory);
+            // The enclosing terminal has already run login startup. Starting the child
+            // shell as login again may reorder PATH before it can find the shim.
+            format!(r#" -e WARPL_TMUX_SSH_DIR={directory} 'exec env PATH="$WARPL_TMUX_SSH_DIR:$PATH" "$SHELL" -i'"#)
+        })
+        .unwrap_or_default();
+    let history_probe = format!(
+        "{executable} -S #{{q:socket_path}} capture-pane -p -S - -E -1 -t #{{q:pane_id}} | grep -q '[^[:space:]]'"
+    );
+    let history_probe = history_probe
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$");
+    let scroll_history = format!(
+        r##"if-shell -F "#{{history_size}}" {{ if-shell "{history_probe}" {{ copy-mode -e ; send-keys -X scroll-up }} }}"##
+    );
+    let scroll_up =
+        format!(r##"if-shell -F "#{{alternate_on}}" {{ send-keys Up }} {{ {scroll_history} }}"##);
+    let scroll_up = shell_words::quote(&scroll_up);
+    format!(
+        "{client} has-session -t {target} >/dev/null 2>&1 || {client} -f /dev/null new-session -d -s {session}{ssh_environment}; {client} has-session -t {target} ';' set-option -t {session} status off ';' set-option -t {session} mouse on ';' set-option -gwq copy-mode-position-format '' ';' bind-key -T root WheelUpPane if-shell -F '#{{mouse_any_flag}}' 'send-keys -M' {scroll_up} ';' bind-key -T root WheelDownPane if-shell -F '#{{mouse_any_flag}}' 'send-keys -M' 'if-shell -F \"#{{alternate_on}}\" \"send-keys Down\"' ';' bind-key -T copy-mode WheelUpPane send-keys -X scroll-up ';' bind-key -T copy-mode WheelDownPane send-keys -X scroll-down ';' bind-key -T copy-mode-vi WheelUpPane send-keys -X scroll-up ';' bind-key -T copy-mode-vi WheelDownPane send-keys -X scroll-down ';' bind-key -T copy-mode C-M-S-WheelDownPane send-keys -X cancel ';' bind-key -T copy-mode-vi C-M-S-WheelDownPane send-keys -X cancel ';' bind-key -T root C-M-S-WheelDownPane if-shell -F 0 'send-keys -X cancel' ';' set-option -t {session} prefix None ';' attach-session -t {target} && ! {client} has-session -t {target} >/dev/null 2>&1 && exit"
+    )
+}
+
 /// Options that can be set when adding a new local terminal pane.
 #[derive(Debug, Default, Clone)]
 pub struct NewTerminalOptions {
@@ -800,6 +899,8 @@ pub struct NewTerminalOptions {
     pub env_vars: HashMap<OsString, OsString>,
     /// If true, do not show the Code Mode homepage UX.
     pub hide_homepage: bool,
+    #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+    pub persistent_tmux_executable: Option<PathBuf>,
     /// Whether or not to start sharing the terminal session as soon as it's ready.
     pub is_shared_session_creator: IsSharedSessionCreator,
     /// The AI conversation to restore when the terminal is created.
@@ -1709,6 +1810,28 @@ impl PaneGroup {
                     terminal_snapshot.input_config,
                     ctx,
                 );
+
+                #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+                {
+                    use warp_core::user_preferences::GetUserPreferences as _;
+
+                    if let Ok(session_uuid) = Uuid::from_slice(&uuid.0)
+                        && ctx
+                            .private_user_preferences()
+                            .read_value(&persistent_tmux_key(session_uuid))
+                            .is_ok_and(|value| value.as_deref() == Some("true"))
+                    {
+                        let executable = tmux_executable(ctx);
+                        let executable = executable
+                            .as_deref()
+                            .and_then(|path| path.to_str())
+                            .unwrap_or("tmux");
+                        let command = persistent_tmux_command(session_uuid, executable);
+                        terminal_view.update(ctx, |view, ctx| {
+                            view.set_persistent_tmux_command(command, ctx);
+                        });
+                    }
+                }
 
                 let terminal_view_id = terminal_view.id();
 
@@ -3421,6 +3544,26 @@ impl PaneGroup {
             None,
             ctx,
         );
+
+        #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+        if let Some(executable) = options
+            .persistent_tmux_executable
+            .as_deref()
+            .and_then(|path| path.to_str())
+        {
+            use warp_core::user_preferences::GetUserPreferences as _;
+
+            let saved = ctx
+                .private_user_preferences()
+                .write_value(&persistent_tmux_key(uuid), "true".to_owned())
+                .is_ok();
+            if saved {
+                let command = persistent_tmux_command(uuid, executable);
+                view.update(ctx, |view, ctx| {
+                    view.set_persistent_tmux_command(command, ctx)
+                });
+            }
+        }
 
         let pane_data = TerminalPane::new(
             uuid.as_bytes().to_vec(),
@@ -5253,7 +5396,18 @@ impl PaneGroup {
     }
 
     /// The tab-level custom title, if one has been set via the rename-tab flow.
-    pub fn custom_title(&self, _ctx: &AppContext) -> Option<String> {
+    pub fn custom_title(&self, ctx: &AppContext) -> Option<String> {
+        #[cfg(not(all(unix, not(target_family = "wasm"), feature = "local_tty")))]
+        let _ = ctx;
+        #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+        if self.custom_title.as_deref() == Some("Persistent Terminal")
+            && self
+                .active_session_view(ctx)
+                .is_some_and(|view| view.as_ref(ctx).persistent_tmux_command.is_some())
+        {
+            return None;
+        }
+
         self.custom_title.clone()
     }
 

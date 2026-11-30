@@ -2840,6 +2840,10 @@ pub(crate) fn app_callbacks(
                 manager.close_notebooks(ctx);
             });
 
+            if ctx.window_ids().next().is_some() {
+                ctx.dispatch_global_action("workspace:save_app", &());
+            }
+
             PersistenceWriter::handle(ctx).update(ctx, |writer, _ctx| {
                 writer.terminate();
             });
@@ -2901,7 +2905,9 @@ pub(crate) fn app_callbacks(
             let quit_on_last_window_closed =
                 cfg!(any(target_os = "linux", target_os = "freebsd", windows))
                     || *general_settings.quit_on_last_window_closed;
-            if ctx.window_ids().count() == 1 && quit_on_last_window_closed {
+            if ctx.window_ids().count() == 1
+                && (quit_on_last_window_closed || quit_warning::all_panes_are_restorable_tmux(ctx))
+            {
                 log::info!("No windows left, terminating app");
                 ctx.terminate_app(TerminationMode::Cancellable, None);
                 return ApproveTerminateResult::Cancel;

@@ -2633,6 +2633,9 @@ pub struct TerminalView {
     /// Commands that should run as separate blocks after the active pending
     /// command finishes successfully.
     pending_command_queue: VecDeque<String>,
+    #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+    pub(crate) persistent_tmux_command: Option<String>,
+    tmux_may_be_in_scrollback: bool,
     /// When true, enter agent view after pending setup commands complete
     /// (i.e. after `PendingCommandCompleted` is emitted). Set by
     /// `pane_tree_from_template_recursive` when a tab config has both
@@ -4417,6 +4420,9 @@ impl TerminalView {
             is_login_shell_bootstrapped: false,
             awaiting_pending_command_completion: false,
             pending_command_queue: Default::default(),
+            #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+            persistent_tmux_command: None,
+            tmux_may_be_in_scrollback: false,
             enter_agent_view_after_pending_commands: false,
             slow_bootstrap_banner,
             is_slow_bootstrap_banner_open: false,
@@ -9776,7 +9782,7 @@ impl TerminalView {
 
     fn control_sequence_on_terminal(&mut self, bytes: &[u8], ctx: &mut ViewContext<Self>) {
         if self.is_long_running() {
-            self.write_user_bytes_to_pty(bytes.to_owned(), ctx);
+            self.write_keyboard_bytes_to_pty(bytes.to_owned(), ctx);
         } else {
             safe_warn!(
                 safe: ("command not long-running. ignoring control seq on terminal."),
@@ -9846,7 +9852,7 @@ impl TerminalView {
         if self.is_long_running() {
             self.highlighted_link.invalidate();
             self.report_possible_typeahead(characters);
-            self.write_user_bytes_to_pty(characters.as_bytes().to_vec(), ctx);
+            self.write_keyboard_bytes_to_pty(characters.as_bytes().to_vec(), ctx);
         } else {
             // When it's not a long-running command, we want to clear the selected block
             // and focus the editor. We specifically don't want to insert
@@ -9890,7 +9896,7 @@ impl TerminalView {
         if self.should_write_typed_chars_to_pty(ctx) {
             self.highlighted_link.invalidate();
             self.report_possible_typeahead(characters);
-            self.write_user_bytes_to_pty(characters.as_bytes().to_vec(), ctx);
+            self.write_keyboard_bytes_to_pty(characters.as_bytes().to_vec(), ctx);
         } else {
             // We should only insert typed characters into the input box buffer.
             // When input_sequence is triggered on KeyDown, we should focus
@@ -10009,6 +10015,10 @@ impl TerminalView {
         self.write_to_pty(to_write, ctx);
     }
 
+    fn write_keyboard_bytes_to_pty(&mut self, data: Vec<u8>, ctx: &mut ViewContext<Self>) {
+        self.write_user_bytes_to_pty_inner(data, true, ctx);
+    }
+
     /// Writes to the PTY, resets selected blocks and updates scroll position.
     /// Also calls logic to emit a sync event. Returns whether the bytes were
     /// actually forwarded to the PTY: `false` when the active block is under
@@ -10016,6 +10026,15 @@ impl TerminalView {
     pub(crate) fn write_user_bytes_to_pty<B: Into<Cow<'static, [u8]>>>(
         &mut self,
         data: B,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        self.write_user_bytes_to_pty_inner(data, false, ctx)
+    }
+
+    fn write_user_bytes_to_pty_inner<B: Into<Cow<'static, [u8]>>>(
+        &mut self,
+        data: B,
+        is_keyboard_input: bool,
         ctx: &mut ViewContext<Self>,
     ) -> bool {
         {
@@ -10037,6 +10056,14 @@ impl TerminalView {
         let bytes_vec = bytes.to_vec();
         self.clear_selected_blocks(ctx);
         self.update_scroll_position_locking(ScrollPositionUpdate::AfterWriteUserBytesToPty, ctx);
+        if is_keyboard_input
+            && std::mem::take(&mut self.tmux_may_be_in_scrollback)
+            && self.is_attached_to_persistent_tmux()
+        {
+            // The private tmux server consumes this modified wheel report to cancel
+            // copy mode without swallowing or rewriting the following keystroke.
+            self.write_to_pty(&b"\x1b[<93;1;1M"[..], ctx);
+        }
         self.write_to_pty(bytes, ctx);
         self.emit_non_editor_typed_event(bytes_vec, ctx);
         true
@@ -10074,6 +10101,32 @@ impl TerminalView {
         self.model.lock().push_user_input(input);
     }
 
+    #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+    pub(crate) fn set_persistent_tmux_command(
+        &mut self,
+        command: String,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.input.update(ctx, |input, _| {
+            input.set_hidden_pending_command(command.clone());
+        });
+        self.persistent_tmux_command = Some(command);
+        self.tmux_may_be_in_scrollback = true;
+    }
+
+    pub(crate) fn is_attached_to_persistent_tmux(&self) -> bool {
+        #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+        if self.persistent_tmux_command.is_some() {
+            let model = self.model.lock();
+            let block = model.block_list().active_block();
+            return block.is_executing()
+                && block.should_hide_command_grid()
+                && model.is_alt_screen_active();
+        }
+
+        false
+    }
+
     pub fn set_pending_command(&self, exec: &str, ctx: &mut ViewContext<Self>) {
         self.input.update(ctx, |input, ctx| {
             input.set_pending_command(exec, ctx);
@@ -10105,6 +10158,10 @@ impl TerminalView {
     /// reports when the app requested them and arrow keys otherwise.
     fn alt_scroll(&mut self, lines_to_scroll: i32, point: Point, ctx: &mut ViewContext<Self>) {
         let report_mouse = !should_intercept_scroll(&self.model.lock(), ctx);
+        let is_tmux = self.is_attached_to_persistent_tmux();
+        if !report_mouse && is_tmux {
+            return;
+        }
         if !report_mouse {
             // Arrow-key scrolling can change the alt-screen grid content, so
             // any link highlights are no longer valid.
@@ -10116,6 +10173,7 @@ impl TerminalView {
             alt_screen_scroll_to_pty_bytes(lines_to_scroll, point, report_mouse, model.deref())
         };
         if let Some(bytes) = bytes {
+            self.tmux_may_be_in_scrollback |= is_tmux && lines_to_scroll > 0;
             self.write_user_bytes_to_pty(bytes, ctx);
             ctx.notify();
         }
@@ -17446,7 +17504,7 @@ impl TerminalView {
                 // See https://cirw.in/blog/bracketed-paste for more info on bracketed paste
                 copied = format!("{BRACKETED_PASTE_PREFIX}{copied}{BRACKETED_PASTE_SUFFIX}");
             }
-            self.write_user_bytes_to_pty(copied.into_bytes(), ctx);
+            self.write_keyboard_bytes_to_pty(copied.into_bytes(), ctx);
         }
     }
 

@@ -952,12 +952,25 @@ struct WorkspaceBannerFields {
     button: Option<WorkspaceBannerButtonDetails>,
 }
 
+const TERMINAL_TMUX_PREFERENCE: &str = "DefaultTerminalTmux";
+
+fn prefers_tmux_terminal(app: &AppContext) -> bool {
+    app.private_user_preferences()
+        .read_value(TERMINAL_TMUX_PREFERENCE)
+        .ok()
+        .flatten()
+        .as_deref()
+        != Some("false")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DefaultSessionModeBehavior {
     /// Respect the user's default-session-mode setting and auto-enter agent view when applicable.
     Apply,
     /// Skip default-session-mode auto-entry because the caller is explicitly specifying the mode for the new session.
     Ignore,
+    /// Select terminal mode explicitly while applying the default persistence policy.
+    Terminal,
 }
 
 #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
@@ -7024,18 +7037,39 @@ impl Workspace {
                 }
             }
 
-            // On other platforms, Terminal is a regular item.
             #[cfg(not(target_os = "windows"))]
             {
+                let terminal_action = WorkspaceAction::AddTerminalTab {
+                    hide_homepage: false,
+                };
+                #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+                let has_tmux = crate::pane_group::tmux_executable(ctx).is_some();
+                #[cfg(not(all(unix, not(target_family = "wasm"), feature = "local_tty")))]
+                let has_tmux = false;
+                let tmux_is_default = has_tmux && prefers_tmux_terminal(ctx);
+
                 let mut terminal_item = MenuItemFields::new("Terminal")
-                    .with_on_select_action(WorkspaceAction::AddTerminalTab {
-                        hide_homepage: false,
-                    })
+                    .with_on_select_action(terminal_action.clone())
                     .with_icon(icons::Icon::LayoutAlt01);
-                if effective_default == DefaultSessionMode::Terminal {
+                #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+                if has_tmux {
+                    terminal_item = terminal_item
+                        .with_on_select_action(WorkspaceAction::AddStandardTerminalTab);
+                }
+                if effective_default == DefaultSessionMode::Terminal && !tmux_is_default {
                     terminal_item = terminal_item.with_key_shortcut_label(shortcut_label.clone());
                 }
                 menu_items.push(terminal_item.into_item());
+
+                if has_tmux {
+                    let mut item = MenuItemFields::new("Terminal (tmux)")
+                        .with_on_select_action(terminal_action)
+                        .with_icon(icons::Icon::Terminal);
+                    if effective_default == DefaultSessionMode::Terminal && tmux_is_default {
+                        item = item.with_key_shortcut_label(shortcut_label.clone());
+                    }
+                    menu_items.push(item.into_item());
+                }
             }
         }
 
@@ -10794,26 +10828,38 @@ impl Workspace {
                 name: label.to_string(),
                 default_mode: DefaultSessionMode::Agent,
                 shell: None,
+                terminal_tmux: None,
             },
             Some(WorkspaceAction::AddAmbientAgentTab) => SidecarItemKind::BuiltIn {
                 name: label.to_string(),
                 default_mode: DefaultSessionMode::CloudAgent,
                 shell: None,
+                terminal_tmux: None,
             },
             Some(WorkspaceAction::AddTerminalTab { .. }) => SidecarItemKind::BuiltIn {
                 name: label.to_string(),
                 default_mode: DefaultSessionMode::Terminal,
                 shell: None,
+                terminal_tmux: (label == "Terminal (tmux)").then_some(true),
+            },
+            #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+            Some(WorkspaceAction::AddStandardTerminalTab) => SidecarItemKind::BuiltIn {
+                name: label.to_string(),
+                default_mode: DefaultSessionMode::Terminal,
+                shell: None,
+                terminal_tmux: Some(false),
             },
             Some(WorkspaceAction::AddTabWithShell { shell, .. }) => SidecarItemKind::BuiltIn {
                 name: label.to_string(),
                 default_mode: DefaultSessionMode::Terminal,
                 shell: Some(shell.clone()),
+                terminal_tmux: None,
             },
             Some(WorkspaceAction::AddDockerSandboxTab) => SidecarItemKind::BuiltIn {
                 name: label.to_string(),
                 default_mode: DefaultSessionMode::DockerSandbox,
                 shell: None,
+                terminal_tmux: None,
             },
             _ => {
                 // Hovered item has no associated sidecar. Clear any stale
@@ -13011,12 +13057,27 @@ impl Workspace {
             )
         });
 
+        #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+        let persistent_tmux_executable = ((default_session_mode_behavior
+            == DefaultSessionModeBehavior::Terminal
+            || (default_session_mode_behavior == DefaultSessionModeBehavior::Apply
+                && prefers_tmux_terminal(ctx)))
+            && !should_enter_agent_view
+            && conversation_restoration.is_none()
+            && chosen_shell.is_none())
+        .then(|| crate::pane_group::tmux_executable(ctx))
+        .flatten();
+        #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+        let hide_homepage = hide_homepage || persistent_tmux_executable.is_some();
+
         self.add_tab_with_pane_layout(
             PanesLayout::SingleTerminal(Box::new(NewTerminalOptions {
                 shell: chosen_shell,
                 initial_directory: startup_directory,
                 conversation_restoration,
                 hide_homepage,
+                #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+                persistent_tmux_executable,
                 ..Default::default()
             })),
             Arc::new(HashMap::new()),
@@ -24388,13 +24449,26 @@ impl TypedActionView for Workspace {
                     None,
                     None,
                     *hide_homepage,
-                    DefaultSessionModeBehavior::Ignore,
+                    DefaultSessionModeBehavior::Terminal,
                     ctx,
                 );
                 ctx.notify();
             }
             AddTabWithShell { shell, source } => {
                 self.add_tab_with_shell(shell.clone(), *source, ctx)
+            }
+            #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+            AddStandardTerminalTab => {
+                self.add_new_session_tab_internal_with_default_session_mode_behavior(
+                    NewSessionSource::Tab,
+                    Some(window_id),
+                    None,
+                    None,
+                    true,
+                    DefaultSessionModeBehavior::Ignore,
+                    ctx,
+                );
+                ctx.notify();
             }
             AddGetStartedTab => self.add_get_started_tab(ctx),
             AddAmbientAgentTab => self.add_ambient_agent_tab(ctx),
@@ -24479,7 +24553,22 @@ impl TypedActionView for Workspace {
                 tab_config_path,
                 #[cfg_attr(not(feature = "local_tty"), allow(unused_variables))]
                 shell,
+                terminal_tmux,
             } => {
+                if let Some(terminal_tmux) = terminal_tmux
+                    && ctx
+                        .private_user_preferences()
+                        .write_value(TERMINAL_TMUX_PREFERENCE, terminal_tmux.to_string())
+                        .is_err()
+                {
+                    self.toast_stack.update(ctx, |toast_stack, ctx| {
+                        toast_stack.add_ephemeral_toast(
+                            DismissibleToast::error("Could not save the terminal default.".into()),
+                            ctx,
+                        );
+                    });
+                    return;
+                }
                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
                     report_if_error!(settings.default_session_mode_internal.set_value(*mode, ctx));
                     if let Some(path) = tab_config_path {
@@ -27475,11 +27564,14 @@ impl View for Workspace {
                             SidecarItemKind::BuiltIn {
                                 default_mode,
                                 shell,
+                                terminal_tmux,
                                 ..
                             } => {
                                 current_mode == *default_mode
                                     && *default_mode != DefaultSessionMode::TabConfig
                                     && shell.is_none()
+                                    && terminal_tmux
+                                        .is_none_or(|tmux| tmux == prefers_tmux_terminal(app))
                             }
                             SidecarItemKind::UserTabConfig { config } => {
                                 current_mode == DefaultSessionMode::TabConfig

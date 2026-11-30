@@ -25,6 +25,10 @@ impl TerminalView {
     }
 
     pub fn terminal_title_from_shell(&self) -> String {
+        if self.is_attached_to_persistent_tmux() {
+            return "Terminal (tmux)".to_owned();
+        }
+
         let model = self.model.lock();
         let fallback_title = model.shell_launch_state().display_name().to_owned();
         model
@@ -53,6 +57,10 @@ impl TerminalView {
                 && (block.bootstrap_stage().is_done() || block.is_restored())
             {
                 let cmd = block.command_to_string();
+                #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+                if self.persistent_tmux_command.as_ref() == Some(&cmd) {
+                    return None;
+                }
                 if cmd.trim().is_empty() {
                     None
                 } else {

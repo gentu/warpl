@@ -25,6 +25,7 @@ pub(crate) enum SidecarItemKind {
         name: String,
         default_mode: DefaultSessionMode,
         shell: Option<AvailableShell>,
+        terminal_tmux: Option<bool>,
     },
     /// A user-created tab config loaded from disk.
     UserTabConfig { config: TabConfig },
@@ -106,16 +107,19 @@ pub(crate) fn render_action_sidecar(
         SidecarItemKind::BuiltIn {
             default_mode,
             shell,
+            terminal_tmux,
             ..
         } => WorkspaceAction::TabConfigSidecarMakeDefault {
             mode: *default_mode,
             tab_config_path: None,
             shell: shell.clone(),
+            terminal_tmux: *terminal_tmux,
         },
         SidecarItemKind::UserTabConfig { config } => WorkspaceAction::TabConfigSidecarMakeDefault {
             mode: DefaultSessionMode::TabConfig,
             tab_config_path: config.source_path.clone(),
             shell: None,
+            terminal_tmux: None,
         },
     };
 

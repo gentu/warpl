@@ -1,0 +1,55 @@
+#!/bin/sh
+set -eu
+
+# Skip this shim when finding the OpenSSH client, including through symlinks.
+find_ssh() (
+    IFS=:
+    set -f
+    for directory in $PATH; do
+        candidate=${directory:-.}/ssh
+        if [ -f "$candidate" ] && [ -x "$candidate" ] && ! [ "$candidate" -ef "$0" ]; then
+            printf '%s\n' "$candidate"
+            return
+        fi
+    done
+    return 1
+)
+real_ssh=$(find_ssh) || {
+    printf 'OpenSSH client not found on PATH.\n' >&2
+    exit 127
+}
+
+interactive_host() {
+    [ "$#" -eq 1 ] || return 1
+    case $1 in
+        ''|-*|*[!a-zA-Z0-9_.@:%\[\]-]*) return 1 ;;
+    esac
+}
+
+if [ "${0##*/}" = ssh ]; then
+    if ! [ -t 0 ] || ! [ -t 1 ] || ! interactive_host "$@"; then
+        exec "$real_ssh" "$@"
+    fi
+
+    if ! ssh_config=$("$real_ssh" -G -- "$1" 2>/dev/null) ||
+        ! printf '%s\n' "$ssh_config" | awk '
+            $1 == "requesttty" && ($2 == "no" || $2 == "false") { incompatible = 1 }
+            $1 == "sessiontype" && $2 != "default" { incompatible = 1 }
+            $1 == "remotecommand" && $2 != "none" { incompatible = 1 }
+            $1 == "forkafterauthentication" && $2 == "yes" { incompatible = 1 }
+            END { exit incompatible }
+        '
+    then
+        exec "$real_ssh" "$@"
+    fi
+elif ! interactive_host "$@"; then
+    printf 'Usage: warpl-ssh HOST\n' >&2
+    exit 2
+fi
+
+exec "$real_ssh" -t -- "$1" 'sh -c '"'"'
+    if command -v tmux >/dev/null 2>&1; then
+        exec tmux new-session -A -s warpl-ssh
+    fi
+    exec "${SHELL:-/bin/sh}" -l
+'"'"

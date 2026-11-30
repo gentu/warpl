@@ -259,6 +259,8 @@ pub enum WorkspaceAction {
     AddAgentTab,
     /// Add a new tab running a local Docker sandbox via `sbx`.
     AddDockerSandboxTab,
+    #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+    AddStandardTerminalTab,
     OpenNewSessionMenu {
         anchor: NewSessionMenuAnchor,
     },
@@ -858,6 +860,7 @@ pub enum WorkspaceAction {
         mode: crate::settings::ai::DefaultSessionMode,
         tab_config_path: Option<PathBuf>,
         shell: Option<AvailableShell>,
+        terminal_tmux: Option<bool>,
     },
     /// Sidecar action: open the tab config TOML in the user's editor.
     TabConfigSidecarEditConfig {
@@ -923,6 +926,8 @@ impl WorkspaceAction {
     pub fn should_save_app_state_on_action(&self) -> bool {
         use WorkspaceAction::*;
         match self {
+            #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+            AddStandardTerminalTab => true,
             #[cfg(not(target_family = "wasm"))]
             ContinueConversationLocally { .. } => true,
             #[cfg(not(target_family = "wasm"))]

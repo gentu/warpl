@@ -2,6 +2,7 @@ use std::fmt::Write;
 
 use itertools::Itertools;
 use settings::ToggleableSetting as _;
+use warp_core::execution_mode::AppExecutionMode;
 use warp_errors::report_if_error;
 use warpui::modals::{AlertDialogWithCallbacks, AppModalCallback, ModalButton};
 use warpui::{
@@ -12,11 +13,12 @@ use crate::code::editor_management::{CodeEditorStatus, CodeEditorSummary};
 use crate::code::view::CodeView;
 use crate::code_review::code_review_view::CodeReviewView;
 use crate::pane_group::{CodePane, PaneGroup, PaneId, TerminalPane};
+use crate::persistence::PersistenceWriter;
 use crate::server::telemetry::CloseTarget;
 use crate::session_management::{RunningSessionSummary, SessionNavigationData};
 use crate::settings::CodeSettings;
 use crate::terminal::general_settings::GeneralSettings;
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, WorkspaceRegistry};
 use crate::{TelemetryEvent, send_telemetry_from_app_ctx};
 
 /// Scope of what's being quit/closed.
@@ -280,6 +282,31 @@ impl QuitScope<'_> {
     }
 }
 
+pub(crate) fn all_panes_are_restorable_tmux(ctx: &AppContext) -> bool {
+    if !*GeneralSettings::as_ref(ctx).restore_session
+        || !AppExecutionMode::as_ref(ctx).can_save_session()
+        || PersistenceWriter::as_ref(ctx).sender().is_none()
+    {
+        return false;
+    }
+
+    let workspace_registry = WorkspaceRegistry::as_ref(ctx);
+    ctx.window_ids().all(|window_id| {
+        workspace_registry
+            .get(window_id, ctx)
+            .is_some_and(|workspace| {
+                workspace.as_ref(ctx).tab_views().all(|pane_group| {
+                    let group = pane_group.as_ref(ctx);
+                    group.pane_ids().all(|pane_id| {
+                        group
+                            .terminal_view_from_pane_id(pane_id, ctx)
+                            .is_some_and(|view| view.as_ref(ctx).is_attached_to_persistent_tmux())
+                    })
+                })
+            })
+    })
+}
+
 impl UnsavedStateSummary<'static> {
     pub fn for_app(ctx: &mut AppContext) -> Self {
         Self::for_scope(QuitScope::App, ctx)
@@ -328,7 +355,14 @@ impl<'a> UnsavedStateSummary<'a> {
 
     fn for_scope(scope: QuitScope<'a>, ctx: &mut AppContext) -> Self {
         let sessions = scope.sessions(ctx);
-        let sessions_summary = RunningSessionSummary::new(&sessions);
+        let sessions_summary = if matches!(&scope, QuitScope::App)
+            && !sessions.is_empty()
+            && all_panes_are_restorable_tmux(ctx)
+        {
+            RunningSessionSummary::new(&[])
+        } else {
+            RunningSessionSummary::new(&sessions)
+        };
 
         let code_editors = scope.code_editors(ctx);
         let code_editor_summary = CodeEditorSummary::new(&code_editors);

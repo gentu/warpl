@@ -102,6 +102,8 @@ const GROUP_ACTION_BUTTON_ICON_SIZE: f32 = 12.;
 const TAB_GROUP_HEADER_ACTION_ICON_SIZE: f32 = 14.;
 const PIN_INDICATOR_ICON_SIZE: f32 = 16.;
 const PIN_INDICATOR_CORNER_INSET: f32 = 6.;
+const TMUX_BADGE_CORNER_INSET: f32 = 4.;
+const TMUX_BADGE_WIDTH: f32 = 34.;
 const GROUP_ACTION_BUTTON_PADDING: f32 = 2.;
 const GROUP_ACTION_BUTTON_GAP: f32 = 2.;
 const ROW_CORNER_RADIUS: f32 = 4.;
@@ -373,8 +375,10 @@ fn render_pane_row_element(
     padding: Padding,
     defer_events_to_children: bool,
     content: Box<dyn Element>,
-    theme: &WarpTheme,
+    show_tmux_badge: bool,
+    appearance: &Appearance,
 ) -> Box<dyn Element> {
+    let theme = appearance.theme();
     let detail_target = supports_vertical_tabs_detail_sidecar(&props.typed).then(|| {
         detail_target_for_hovered_row(
             props.pane_group_id,
@@ -415,6 +419,7 @@ fn render_pane_row_element(
     } = props;
     let is_selected = is_active_tab && is_focused;
     let show_pin = FeatureFlag::PinnedTabs.is_enabled() && is_pinned && !container_is_hovered;
+    let tmux_badge = show_tmux_badge.then(|| render_tmux_tab_badge(appearance));
     let mut row = Hoverable::new(mouse_state, move |state| {
         // Hovered or selected rows always fully round; otherwise derive the
         // resting radius from the row's stack position.
@@ -448,6 +453,7 @@ fn render_pane_row_element(
 
         // Pin indicator anchored at the visible pane's top-right corner. Pin
         // is visible when the container is not hovered.
+        let mut stack = Stack::new().with_child(pane);
         if show_pin {
             let pin_icon = ConstrainedBox::new(
                 WarpIcon::PinFilledDiagonal
@@ -457,7 +463,6 @@ fn render_pane_row_element(
             .with_width(PIN_INDICATOR_ICON_SIZE)
             .with_height(PIN_INDICATOR_ICON_SIZE)
             .finish();
-            let mut stack = Stack::new().with_child(pane);
             stack.add_positioned_overlay_child(
                 pin_icon,
                 OffsetPositioning::offset_from_parent(
@@ -467,10 +472,29 @@ fn render_pane_row_element(
                     ChildAnchor::TopRight,
                 ),
             );
-            stack.finish()
-        } else {
-            pane
         }
+
+        if let Some(badge) = tmux_badge {
+            let pin_space = if show_pin {
+                PIN_INDICATOR_ICON_SIZE + PIN_INDICATOR_CORNER_INSET
+            } else {
+                0.
+            };
+            stack.add_positioned_overlay_child(
+                badge,
+                OffsetPositioning::offset_from_parent(
+                    vec2f(
+                        -TMUX_BADGE_CORNER_INSET - pin_space,
+                        TMUX_BADGE_CORNER_INSET,
+                    ),
+                    ParentOffsetBounds::ParentByPosition,
+                    ParentAnchor::TopRight,
+                    ChildAnchor::TopRight,
+                ),
+            );
+        }
+
+        stack.finish()
     })
     .on_click_with_modifiers(move |ctx, _, _, modifiers| {
         let locator = PaneViewLocator {
@@ -902,6 +926,7 @@ enum VerticalTabsResolvedMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SummaryPaneKind {
     Terminal,
+    PersistentTerminal,
     OzAgent { is_ambient: bool },
     CLIAgent { agent: CLIAgent, is_ambient: bool },
     Code { title: String },
@@ -3353,10 +3378,14 @@ fn resolve_icon_with_status_variant(
             match terminal_view_agent_icon_variant(terminal_view, app) {
                 Some(variant) => variant,
                 _ => {
-                    // Plain terminal: use foreground color per design spec
+                    let icon_color = if terminal_view.is_attached_to_persistent_tmux() {
+                        theme.accent().into()
+                    } else {
+                        main_text
+                    };
                     IconWithStatusVariant::Neutral {
                         icon: WarpIcon::Terminal,
-                        icon_color: main_text,
+                        icon_color,
                     }
                 }
             }
@@ -3485,17 +3514,45 @@ fn render_shortcut_hint(label: &str, appearance: &Appearance) -> Box<dyn Element
         .finish()
 }
 
-/// Row title line with its trailing indicators — the synchronized-inputs link
-/// icon followed by the unread-activity dot — pinned to the right edge. Returns
-/// `title` untouched when the row has no indicator to show.
+fn shows_tmux_tab_badge(attached: bool, props: &PaneProps<'_>) -> bool {
+    attached && !props.container_is_hovered
+}
+
+fn render_tmux_tab_badge(appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let label = Text::new_inline("tmux", appearance.ui_font_family(), 10.)
+        .with_color(theme.main_text_color(theme.background()).into())
+        .finish();
+    render_badge_container(label, internal_colors::fg_overlay_2(theme))
+}
+
+fn tmux_tab_badge_space(visible: bool, props: &PaneProps<'_>) -> Option<Box<dyn Element>> {
+    visible.then(|| {
+        let pin_space = if FeatureFlag::PinnedTabs.is_enabled() && props.is_pinned {
+            PIN_INDICATOR_ICON_SIZE + PIN_INDICATOR_CORNER_INSET
+        } else {
+            0.
+        };
+        ConstrainedBox::new(Empty::new().finish())
+            .with_width(TMUX_BADGE_WIDTH + pin_space)
+            .finish()
+    })
+}
+
+/// Keeps the row's status indicators aligned at the trailing edge.
 fn render_row_title_line(
     title: Box<dyn Element>,
     shows_synced_inputs: bool,
     shows_activity_indicator: bool,
     shortcut_hint: Option<Box<dyn Element>>,
+    tmux_badge_space: Option<Box<dyn Element>>,
     theme: &WarpTheme,
 ) -> Box<dyn Element> {
-    if !shows_synced_inputs && !shows_activity_indicator && shortcut_hint.is_none() {
+    if !shows_synced_inputs
+        && !shows_activity_indicator
+        && shortcut_hint.is_none()
+        && tmux_badge_space.is_none()
+    {
         return title;
     }
 
@@ -3511,6 +3568,9 @@ fn render_row_title_line(
     }
     if let Some(hint) = shortcut_hint {
         indicators.add_child(hint);
+    }
+    if let Some(space) = tmux_badge_space {
+        indicators.add_child(space);
     }
 
     Flex::row()
@@ -3546,11 +3606,17 @@ fn render_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn Element> {
             CrossAxisAlignment::Center
         };
 
+    let show_tmux_badge = shows_tmux_tab_badge(
+        matches!(&props.typed, TypedPane::Terminal(pane)
+            if pane.terminal_view(app).as_ref(app).is_attached_to_persistent_tmux()),
+        &props,
+    );
     let text_content = if let TypedPane::Terminal(terminal_pane) = &props.typed {
         render_terminal_row_content(
             &props,
             terminal_pane.terminal_view(app).as_ref(app),
             appearance,
+            show_tmux_badge,
             app,
         )
     } else {
@@ -3626,7 +3692,14 @@ fn render_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn Element> {
         .with_child(Shrinkable::new(1., text_content).finish())
         .finish();
 
-    render_pane_row_element(props, Padding::uniform(8.), true, content, theme)
+    render_pane_row_element(
+        props,
+        Padding::uniform(8.),
+        true,
+        content,
+        show_tmux_badge,
+        appearance,
+    )
 }
 
 enum TypedPane<'a> {
@@ -3660,6 +3733,9 @@ impl TypedPane<'_> {
                     Some(IconWithStatusVariant::CLIAgent {
                         agent, is_ambient, ..
                     }) => SummaryPaneKind::CLIAgent { agent, is_ambient },
+                    Some(_) | None if terminal_view.is_attached_to_persistent_tmux() => {
+                        SummaryPaneKind::PersistentTerminal
+                    }
                     Some(_) | None => SummaryPaneKind::Terminal,
                 }
             }
@@ -4545,6 +4621,7 @@ fn render_terminal_row_content(
     props: &PaneProps<'_>,
     terminal_view: &TerminalView,
     appearance: &Appearance,
+    show_tmux_badge: bool,
     app: &AppContext,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -4652,6 +4729,7 @@ fn render_terminal_row_content(
         row_shows_synced_inputs_indicator(props, app),
         has_unread_activity(&props.typed, app),
         shortcut_hint_label(props, app).map(|label| render_shortcut_hint(&label, appearance)),
+        tmux_tab_badge_space(show_tmux_badge, props),
         theme,
     );
 
@@ -4859,6 +4937,18 @@ fn render_summary_tab_item(
     let theme = appearance.theme();
     let main_text_color = theme.main_text_color(theme.background());
     let sub_text_color = theme.sub_text_color(theme.background());
+    let has_tmux = matches!(
+        &summary_pane_kind_icons,
+        Some(SummaryPaneKindIcons::Single(
+            SummaryPaneKind::PersistentTerminal
+        )) | Some(SummaryPaneKindIcons::Pair {
+            primary: SummaryPaneKind::PersistentTerminal,
+            ..
+        }) | Some(SummaryPaneKindIcons::Pair {
+            secondary: SummaryPaneKind::PersistentTerminal,
+            ..
+        })
+    );
     let icon = summary_pane_kind_icons
         .map(|icons| render_summary_pane_kind_icons(icons, VERTICAL_TABS_ICON_SIZE, appearance))
         .unwrap_or_else(|| {
@@ -4938,11 +5028,13 @@ fn render_summary_tab_item(
             }
         }
     }
+    let show_tmux_badge = shows_tmux_tab_badge(has_tmux, &props);
     text_col.add_child(render_row_title_line(
         title_region.finish(),
         row_shows_synced_inputs_indicator(&props, app),
         summary.has_unread_activity,
         shortcut_hint_label(&props, app).map(|label| render_shortcut_hint(&label, appearance)),
+        tmux_tab_badge_space(show_tmux_badge, &props),
         theme,
     ));
 
@@ -5036,7 +5128,14 @@ fn render_summary_tab_item(
         .with_child(Shrinkable::new(1., text_col.finish()).finish())
         .finish();
 
-    render_pane_row_element(props, Padding::uniform(8.), true, content, theme)
+    render_pane_row_element(
+        props,
+        Padding::uniform(8.),
+        true,
+        content,
+        show_tmux_badge,
+        appearance,
+    )
 }
 
 fn render_summary_primary_label_line(
@@ -5205,6 +5304,7 @@ pub(super) fn render_summary_pane_kind_icon_circle(
             internal_colors::fg_overlay_2(theme).into(),
         ),
         SummaryPaneKind::Terminal
+        | SummaryPaneKind::PersistentTerminal
         | SummaryPaneKind::CodeDiff
         | SummaryPaneKind::File
         | SummaryPaneKind::Notebook { .. }
@@ -5270,6 +5370,7 @@ fn summary_pane_kind_icon(
 
     match kind {
         SummaryPaneKind::Terminal => (WarpIcon::Terminal, main_text),
+        SummaryPaneKind::PersistentTerminal => (WarpIcon::Terminal, theme.accent().into()),
         // Local agent: Agent-brand glyph with theme main-text color, consistent
         // with the tab row and summary circle.
         // Note: this arm is currently unreachable — OzAgent is matched by the dedicated arm in
@@ -6945,7 +7046,11 @@ fn render_terminal_detail_section(
     let agent_text = terminal_agent_text(terminal_view, app);
     let (conversation_display_title, cli_agent_title) =
         preferred_agent_tab_titles(&agent_text, agent_tab_text_preference(app));
-    let kind_label = terminal_kind_badge_label(agent_text.is_oz_agent, agent_text.cli_agent);
+    let kind_label = if terminal_view.is_attached_to_persistent_tmux() {
+        "tmux".to_owned()
+    } else {
+        terminal_kind_badge_label(agent_text.is_oz_agent, agent_text.cli_agent)
+    };
     let status = if let Some(session) = cli_agent_session.filter(|s| s.supports_rich_status()) {
         Some(session.status.to_conversation_status())
     } else if agent_text.is_oz_agent {
@@ -7525,12 +7630,15 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
             (title, subtitle)
         };
 
-    // Title row with optional indicators
+    let has_tmux = matches!(&props.typed, TypedPane::Terminal(pane)
+        if pane.terminal_view(app).as_ref(app).is_attached_to_persistent_tmux());
+    let show_tmux_badge = shows_tmux_tab_badge(has_tmux, &props);
     let title_row = render_row_title_line(
         title_element,
         row_shows_synced_inputs_indicator(&props, app),
         has_indicator,
         shortcut_hint_label(&props, app).map(|label| render_shortcut_hint(&label, appearance)),
+        tmux_tab_badge_space(show_tmux_badge, &props),
         theme,
     );
 
@@ -7560,7 +7668,14 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
         .with_child(Shrinkable::new(1., text_col.finish()).finish())
         .finish();
 
-    render_pane_row_element(props, Padding::uniform(8.), true, content, theme)
+    render_pane_row_element(
+        props,
+        Padding::uniform(8.),
+        true,
+        content,
+        show_tmux_badge,
+        appearance,
+    )
 }
 
 impl Workspace {

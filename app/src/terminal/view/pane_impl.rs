@@ -128,6 +128,9 @@ impl TerminalView {
         let new_pane_title = if let Some(cli_agent_title) = selected_cli_agent_title {
             self.is_using_conversation_for_pane_header_title = false;
             cli_agent_title
+        } else if self.is_attached_to_persistent_tmux() {
+            self.is_using_conversation_for_pane_header_title = false;
+            "Terminal (tmux)".to_owned()
         } else if self.is_long_running_and_user_controlled() && !self.terminal_title.is_empty() {
             self.is_using_conversation_for_pane_header_title = false;
             self.terminal_title.clone()

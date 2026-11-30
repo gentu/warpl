@@ -1088,6 +1088,15 @@ pub fn init(app: &mut AppContext) {
         ),
     ]);
 
+    #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+    app.register_editable_bindings([EditableBinding::new(
+        "workspace:new_standard_terminal_tab",
+        "New Standard Terminal Tab",
+        WorkspaceAction::AddStandardTerminalTab,
+    )
+    .with_context_predicate(id!("Workspace") & !id!("Workspace_PaneDragging"))
+    .with_enabled(|| ContextFlag::CreateNewSession.is_enabled())]);
+
     app.register_editable_bindings([
         EditableBinding::new(
             "workspace:terminate_app",
