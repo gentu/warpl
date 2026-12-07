@@ -2067,6 +2067,49 @@ impl TerminalModel {
         self.colors = colors;
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn can_suggest_pty_edits(&self) -> bool {
+        let block = self.block_list.active_block();
+        !self.shared_session_status().is_viewer()
+            && !block.is_agent_in_control()
+            && (self.alt_screen_active || block.is_active_and_long_running())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn visible_pty_line(&self, column_limit: usize) -> Option<(Point, String, String)> {
+        use warp_terminal::model::grid::{Dimensions as _, RespectDisplayedOutput};
+
+        if !self.can_suggest_pty_edits() || !self.is_term_mode_set(TermMode::SHOW_CURSOR) {
+            return None;
+        }
+        let grid = if self.alt_screen_active {
+            self.alt_screen.grid_handler()
+        } else {
+            self.block_list.active_block().grid_handler()
+        };
+        let cursor = grid.cursor_point();
+        let columns = column_limit.min(grid.columns());
+        if cursor.col >= columns {
+            return None;
+        }
+        let read = |first, last| {
+            grid.bounds_to_string(
+                Point::new(cursor.row, first),
+                Point::new(cursor.row, last),
+                false,
+                RespectObfuscatedSecrets::Yes,
+                true,
+                RespectDisplayedOutput::No,
+            )
+        };
+        let prefix = cursor
+            .col
+            .checked_sub(1)
+            .map_or_else(String::new, |last| read(0, last));
+        let suffix = read(cursor.col, columns - 1);
+        Some((cursor, prefix, suffix))
+    }
+
     pub fn raw_grid_for_ref_tests(&self) -> &GridHandler {
         if self.alt_screen_active {
             self.alt_screen.grid_handler()

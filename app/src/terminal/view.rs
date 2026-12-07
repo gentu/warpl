@@ -38,6 +38,8 @@ mod passive_suggestions;
 mod pending_user_query;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod plugin_instructions_block;
+#[cfg(not(target_family = "wasm"))]
+mod pty_suggestions;
 pub mod rich_content;
 mod shared_session;
 mod shell_terminated_banner;
@@ -357,6 +359,8 @@ use crate::search::slash_command_menu::static_commands::commands;
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::ids::{ObjectUid, SyncId};
 use crate::server::server_api::ServerApi;
+#[cfg(not(target_family = "wasm"))]
+use crate::server::server_api::local_command_inference::LocalCommandInference;
 use crate::server::telemetry::{
     self, AgentModeAttachContextMethod, AgentModeEntrypoint, AgentModeRewindEntrypoint,
     AnonymousUserSignupEntrypoint, BootstrappingInfo, CloudAgentShellExitDetection,
@@ -1385,10 +1389,26 @@ pub enum BlockVisibilityMode {
     BottomOfBlockVisible,
 }
 
+#[derive(Clone, Copy)]
+enum PtyInputSource {
+    TypedCharacters,
+    Keyboard,
+    Other,
+}
+
 #[derive(Clone)]
 pub enum ContextMenuAction {
     InsertSelectedText,
     CopySelectedText,
+    #[cfg(not(target_family = "wasm"))]
+    SuggestLocalSelection,
+    #[cfg(not(target_family = "wasm"))]
+    TogglePtySuggestions,
+    #[cfg(not(target_family = "wasm"))]
+    CopyPtySuggestion {
+        index: usize,
+        suggestion: String,
+    },
     CopyUrl {
         url_content: String,
     },
@@ -1528,6 +1548,12 @@ impl fmt::Debug for ContextMenuAction {
         match self {
             InsertSelectedText => f.write_str("InsertSelectedText"),
             CopySelectedText => f.write_str("CopySelectedText"),
+            #[cfg(not(target_family = "wasm"))]
+            SuggestLocalSelection => f.write_str("SuggestLocalSelection"),
+            #[cfg(not(target_family = "wasm"))]
+            TogglePtySuggestions => f.write_str("TogglePtySuggestions"),
+            #[cfg(not(target_family = "wasm"))]
+            CopyPtySuggestion { .. } => f.write_str("CopyPtySuggestion"),
             CopyBlocks => f.write_str("CopyBlocks"),
             CopyBlockCommands => f.write_str("CopyBlockCommands"),
             CopyBlockOutputs => f.write_str("CopyBlockOutputs"),
@@ -2636,6 +2662,8 @@ pub struct TerminalView {
     #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
     pub(crate) persistent_tmux_command: Option<String>,
     tmux_may_be_in_scrollback: bool,
+    #[cfg(not(target_family = "wasm"))]
+    pty_suggestions: pty_suggestions::PtySuggestions,
     /// When true, enter agent view after pending setup commands complete
     /// (i.e. after `PendingCommandCompleted` is emitted). Set by
     /// `pane_tree_from_template_recursive` when a tab config has both
@@ -4423,6 +4451,8 @@ impl TerminalView {
             #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
             persistent_tmux_command: None,
             tmux_may_be_in_scrollback: false,
+            #[cfg(not(target_family = "wasm"))]
+            pty_suggestions: Default::default(),
             enter_agent_view_after_pending_commands: false,
             slow_bootstrap_banner,
             is_slow_bootstrap_banner_open: false,
@@ -8835,6 +8865,8 @@ impl TerminalView {
         if self.should_report_focus(ctx) && self.is_focused_and_active {
             self.write_to_pty(EscCodes::FOCUS_OUT, ctx);
         }
+        #[cfg(not(target_family = "wasm"))]
+        self.clear_pty_suggestion(ctx);
         self.is_focused_and_active = false;
     }
 
@@ -9896,7 +9928,11 @@ impl TerminalView {
         if self.should_write_typed_chars_to_pty(ctx) {
             self.highlighted_link.invalidate();
             self.report_possible_typeahead(characters);
-            self.write_keyboard_bytes_to_pty(characters.as_bytes().to_vec(), ctx);
+            self.write_user_bytes_to_pty_inner(
+                characters.as_bytes().to_vec(),
+                PtyInputSource::TypedCharacters,
+                ctx,
+            );
         } else {
             // We should only insert typed characters into the input box buffer.
             // When input_sequence is triggered on KeyDown, we should focus
@@ -10016,7 +10052,7 @@ impl TerminalView {
     }
 
     fn write_keyboard_bytes_to_pty(&mut self, data: Vec<u8>, ctx: &mut ViewContext<Self>) {
-        self.write_user_bytes_to_pty_inner(data, true, ctx);
+        self.write_user_bytes_to_pty_inner(data, PtyInputSource::Keyboard, ctx);
     }
 
     /// Writes to the PTY, resets selected blocks and updates scroll position.
@@ -10028,13 +10064,13 @@ impl TerminalView {
         data: B,
         ctx: &mut ViewContext<Self>,
     ) -> bool {
-        self.write_user_bytes_to_pty_inner(data, false, ctx)
+        self.write_user_bytes_to_pty_inner(data, PtyInputSource::Other, ctx)
     }
 
     fn write_user_bytes_to_pty_inner<B: Into<Cow<'static, [u8]>>>(
         &mut self,
         data: B,
-        is_keyboard_input: bool,
+        source: PtyInputSource,
         ctx: &mut ViewContext<Self>,
     ) -> bool {
         {
@@ -10054,9 +10090,11 @@ impl TerminalView {
 
         let bytes = data.into();
         let bytes_vec = bytes.to_vec();
+        #[cfg(not(target_family = "wasm"))]
+        self.observe_pty_edit(source, &bytes, ctx);
         self.clear_selected_blocks(ctx);
         self.update_scroll_position_locking(ScrollPositionUpdate::AfterWriteUserBytesToPty, ctx);
-        if is_keyboard_input
+        if !matches!(source, PtyInputSource::Other)
             && std::mem::take(&mut self.tmux_may_be_in_scrollback)
             && self.is_attached_to_persistent_tmux()
         {
@@ -17719,6 +17757,10 @@ impl TerminalView {
                         ))
                         .into_item(),
                 ];
+                #[cfg(not(target_family = "wasm"))]
+                if AISettings::as_ref(ctx).is_local_inference_allowed(ctx) {
+                    fields.push(Self::local_selection_suggestion_item());
+                }
                 if AISettings::as_ref(ctx).is_any_ai_enabled(ctx) {
                     fields.extend([
                         MenuItem::Separator,
@@ -18234,6 +18276,9 @@ impl TerminalView {
                 items.extend(pane_context_menu_items);
             }
         }
+
+        #[cfg(not(target_family = "wasm"))]
+        self.add_pty_suggestions_menu_item(&mut items, ctx);
 
         items
     }
@@ -18787,6 +18832,8 @@ impl TerminalView {
         ctx: &mut ViewContext<Self>,
     ) -> Vec<MenuItem<TerminalAction>> {
         let mut menu_items = Vec::new();
+        #[cfg(not(target_family = "wasm"))]
+        self.add_pty_suggestions_menu_item(&mut menu_items, ctx);
         let model = self.model.lock();
 
         let semantic_selection = SemanticSelection::as_ref(ctx);
@@ -18801,6 +18848,10 @@ impl TerminalView {
                     .with_key_shortcut_label(Some("⌘-C"))
                     .into_item(),
             );
+            #[cfg(not(target_family = "wasm"))]
+            if AISettings::as_ref(ctx).is_local_inference_allowed(ctx) {
+                menu_items.push(Self::local_selection_suggestion_item());
+            }
             if AISettings::as_ref(ctx).is_any_ai_enabled(ctx) {
                 menu_items.extend([
                     MenuItem::Separator,
@@ -22401,6 +22452,70 @@ impl TerminalView {
         self.close_context_menu(ctx, true);
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn local_selection_suggestion_item() -> MenuItem<TerminalAction> {
+        MenuItemFields::new("Suggest edit with local AI")
+            .with_on_select_action(TerminalAction::ContextMenu(
+                ContextMenuAction::SuggestLocalSelection,
+            ))
+            .into_item()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn suggest_local_selection(&mut self, ctx: &mut ViewContext<Self>) {
+        let selection = self.selected_text(ctx);
+        self.close_context_menu(ctx, true);
+        let settings = AISettings::as_ref(ctx);
+        if !settings.is_local_inference_allowed(ctx)
+            || self.model.lock().shared_session_status().is_reader()
+        {
+            return;
+        }
+        let Some(selection) = selection else {
+            return;
+        };
+        let endpoint = settings.ollama_url();
+        let model = settings.ollama_interactive_edit_model();
+        let Ok(provider) = LocalCommandInference::new(&endpoint, model.clone()) else {
+            self.show_error_toast("Check the local AI model and URL in Settings.".into(), ctx);
+            return;
+        };
+        let session = self.active_block_session_id();
+        ctx.spawn(
+            async move { provider.suggest_edit(&selection).await },
+            move |view, result, ctx| {
+                let settings = AISettings::as_ref(ctx);
+                if !settings.is_local_inference_allowed(ctx)
+                    || view.active_block_session_id() != session
+                    || view
+                        .focus_handle
+                        .as_ref()
+                        .is_some_and(|handle| !handle.is_focused(ctx))
+                    || settings.ollama_url() != endpoint
+                    || settings.ollama_interactive_edit_model() != model
+                {
+                    return;
+                }
+                let Ok(suggestion) = result else {
+                    view.show_error_toast("Local AI could not suggest an edit.".into(), ctx);
+                    return;
+                };
+                let toast = DismissibleToast::default(format!(
+                    "Local AI suggestion (click to copy)\n{suggestion}"
+                ))
+                .with_object_id(format!("local-selection-suggestion-{}", ctx.view_id()))
+                .with_on_body_click(move |ctx| {
+                    ctx.clipboard()
+                        .write(ClipboardContent::plain_text(suggestion.clone()));
+                });
+                let window_id = ctx.window_id();
+                ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+                    stack.add_persistent_toast(toast, window_id, ctx);
+                });
+            },
+        );
+    }
+
     fn context_menu_copy_selected_text(&mut self, ctx: &mut ViewContext<Self>) {
         {
             let semantic_selection = SemanticSelection::as_ref(ctx);
@@ -25292,6 +25407,11 @@ impl TerminalView {
             .is_agent_in_control()
             .then(|| self.cli_subagent_views.get(model.active_block_id()))
             .flatten();
+        #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+        let use_native_context_menu = self.persistent_tmux_command.is_some()
+            && model.block_list().active_block().should_hide_command_grid();
+        #[cfg(not(all(unix, not(target_family = "wasm"), feature = "local_tty")))]
+        let use_native_context_menu = false;
         let mut alt_screen_element = AltScreenElement::new(
             self.model.clone(),
             render_context,
@@ -25306,6 +25426,7 @@ impl TerminalView {
             // TODO(zachbai): Remove this.
             None,
             active_cli_subagent_view.map(|view| ChildView::new(view).finish()),
+            use_native_context_menu,
         );
         if should_use_ligature_rendering(app) {
             alt_screen_element = alt_screen_element.with_ligature_rendering();
@@ -26070,6 +26191,14 @@ impl TerminalView {
         match action {
             InsertSelectedText => self.context_menu_insert_selected_text(ctx),
             CopySelectedText => self.context_menu_copy_selected_text(ctx),
+            #[cfg(not(target_family = "wasm"))]
+            SuggestLocalSelection => self.suggest_local_selection(ctx),
+            #[cfg(not(target_family = "wasm"))]
+            TogglePtySuggestions => self.toggle_pty_suggestions(ctx),
+            #[cfg(not(target_family = "wasm"))]
+            CopyPtySuggestion { index, suggestion } => {
+                self.copy_pty_suggestion(*index, suggestion, ctx);
+            }
             CopyUrl { url_content } => self.context_menu_copy_url(url_content, ctx),
             CopyBlocks => self.context_menu_copy_blocks(ctx),
             CopyBlockCommands => self.context_menu_copy_block_commands(ctx),
@@ -29570,6 +29699,21 @@ impl View for TerminalView {
             )
         } else {
             SavePosition::new(stack.finish(), &self.terminal_position_id()).finish()
+        };
+
+        #[cfg(not(target_family = "wasm"))]
+        let element = if let Some(row) = self.render_pty_suggestion_row(&model, appearance, app) {
+            Flex::column()
+                .with_child(Expanded::new(1., element).finish())
+                .with_child(
+                    Container::new(row)
+                        .with_padding_left(8.)
+                        .with_border(Border::top(1.).with_border_fill(appearance.theme().outline()))
+                        .finish(),
+                )
+                .finish()
+        } else {
+            element
         };
 
         let final_element = if self.is_file_drop_target && FeatureFlag::SshDragAndDrop.is_enabled()

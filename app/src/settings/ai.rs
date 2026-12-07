@@ -2368,6 +2368,16 @@ impl AISettings {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn ollama_interactive_edit_model(&self) -> String {
+        let command_model = self.ollama_command_model();
+        if command_model.is_empty() {
+            self.ollama_completion_model_override()
+        } else {
+            command_model
+        }
+    }
+
     pub(crate) fn is_local_inference_allowed(&self, app: &AppContext) -> bool {
         *self.is_any_ai_enabled && !self.is_ai_disabled_due_to_remote_session_org_policy(app)
     }

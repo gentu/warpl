@@ -74,6 +74,7 @@ pub struct AltScreenElement {
 
     pane_state: SplitPaneState,
     active_session_state: ActiveSessionState,
+    use_native_context_menu: bool,
     selection_range: Option<Vec1<Range<Point>>>,
 
     presence_manager: Option<ModelHandle<PresenceManager>>,
@@ -104,6 +105,7 @@ impl AltScreenElement {
         scroll_top: Lines,
         cursor_hint_text: Option<Box<dyn Element>>,
         cli_subagent_view: Option<Box<dyn Element>>,
+        use_native_context_menu: bool,
     ) -> Self {
         let highlighted_url = terminal_view_render_context
             .highlighted_url
@@ -130,6 +132,7 @@ impl AltScreenElement {
             link_tool_tip,
             pane_state: terminal_view_render_context.pane_state,
             active_session_state: terminal_view_render_context.active_session_state,
+            use_native_context_menu,
             grid_render_params: GridRenderParams {
                 warp_theme: appearance.theme().clone(),
                 font_family: appearance.monospace_font_family(),
@@ -303,7 +306,7 @@ impl AltScreenElement {
         let point = self.coord_to_point(local_position);
         let shift = mouse_state.modifiers().shift;
 
-        if should_intercept_mouse(&self.model.lock(), shift, app) {
+        if self.use_native_context_menu || should_intercept_mouse(&self.model.lock(), shift, app) {
             if should_right_click_paste(shift, app) {
                 ctx.dispatch_typed_action(TerminalAction::Paste);
             } else {

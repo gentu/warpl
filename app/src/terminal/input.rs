@@ -4,7 +4,7 @@ mod classic;
 mod cli_agent;
 mod cloud_mode_v2_history_menu;
 #[cfg(not(target_family = "wasm"))]
-mod command_predictions;
+pub(super) mod command_predictions;
 mod common;
 pub mod conversations;
 pub mod decorations;
@@ -10670,7 +10670,7 @@ impl Input {
         match event {
             EditorEvent::Edited(edit_origin) => {
                 #[cfg(not(target_family = "wasm"))]
-                self.refresh_command_predictions(*edit_origin == EditOrigin::UserTyped, ctx);
+                self.refresh_command_predictions(edit_origin.is_user(), ctx);
 
                 // We should ideally be handling all `Edited` events, not just those that are
                 // marked EditOrigin. However, we receive the notification that the block has

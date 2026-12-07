@@ -988,6 +988,25 @@ fn compare_within_block_points() {
 }
 
 #[test]
+fn visible_pty_line_reads_the_active_grid_and_respects_hidden_cursor() {
+    let mut terminal = TerminalModel::mock(None, None);
+    assert!(terminal.visible_pty_line(256).is_none());
+
+    terminal.enter_alt_screen(true);
+    for ch in " hi".chars() {
+        terminal.input(ch);
+    }
+    let (cursor, prefix, suffix) = terminal.visible_pty_line(256).unwrap();
+    assert_eq!(cursor.col, 3);
+    assert_eq!(prefix, " hi");
+    assert!(suffix.is_empty());
+    assert!(terminal.visible_pty_line(3).is_none());
+
+    terminal.unset_mode(ansi::Mode::ShowCursor);
+    assert!(terminal.visible_pty_line(256).is_none());
+}
+
+#[test]
 fn test_alt_screen_toggle() {
     let mut terminal = TerminalModel::mock(None, None);
 

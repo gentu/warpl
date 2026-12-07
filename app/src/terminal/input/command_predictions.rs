@@ -8,7 +8,7 @@ use warpui::fonts::{Properties, Weight};
 use warpui::text_layout::TextStyle;
 use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
-use warpui::{AppContext, Element, SingletonEntity, ViewContext};
+use warpui::{Action, AppContext, Element, SingletonEntity, ViewContext};
 
 use super::{AbortHandle, Input, InputAction, SessionId, TerminalModel};
 use crate::appearance::Appearance;
@@ -21,7 +21,6 @@ use crate::util::color::coloru_with_opacity;
 #[derive(Default)]
 pub(super) struct CommandPredictions {
     pending: Option<AbortHandle>,
-    waiting_for_cursor_at_end: bool,
     results: Option<PredictionResults>,
     buttons: [MouseStateHandle; MAX_COMMAND_SUGGESTIONS],
 }
@@ -52,7 +51,7 @@ impl Input {
             && !self.suggestions_mode_model.as_ref(app).is_visible()
             && !self.is_voltron_open
             && self.is_pane_focused(app)
-            && editor.single_cursor_at_buffer_end(false, app)
+            && editor.is_single_cursor_only(app)
             && !editor.has_marked_text(app)
     }
 
@@ -63,11 +62,6 @@ impl Input {
         if self.command_predictions.results.take().is_some() {
             ctx.notify();
         }
-        self.command_predictions.waiting_for_cursor_at_end = typed
-            && !self
-                .editor
-                .as_ref(ctx)
-                .single_cursor_at_buffer_end(false, ctx);
         if !typed || !self.can_show_command_predictions(ctx) {
             return;
         }
@@ -77,9 +71,9 @@ impl Input {
         };
         let settings = AISettings::as_ref(ctx);
         let count = *settings.local_ollama_completion_suggestions;
-        let Ok(provider) =
-            LocalCommandInference::new(&settings.ollama_url(), settings.ollama_completion_model())
-        else {
+        let endpoint = settings.ollama_url();
+        let model = settings.ollama_completion_model();
+        let Ok(provider) = LocalCommandInference::new(&endpoint, model.clone()) else {
             return;
         };
         let prefix = self.editor.as_ref(ctx).buffer_text(ctx);
@@ -92,9 +86,12 @@ impl Input {
                     commands,
                 })
             },
-            |input, result, ctx| {
+            move |input, result, ctx| {
                 input.command_predictions.pending = None;
+                let settings = AISettings::as_ref(ctx);
                 if let Some(result) = result
+                    && settings.ollama_url() == endpoint
+                    && settings.ollama_completion_model() == model
                     && input.can_show_command_predictions(ctx)
                     && input.predictions_match(&result, ctx)
                 {
@@ -108,15 +105,7 @@ impl Input {
     }
 
     pub(super) fn command_prediction_cursor_changed(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.command_predictions.waiting_for_cursor_at_end
-            && self
-                .editor
-                .as_ref(ctx)
-                .single_cursor_at_buffer_end(false, ctx)
-        {
-            // Skipping an auto-paired closing quote moves the cursor without editing the text.
-            self.refresh_command_predictions(true, ctx);
-        } else if self.command_predictions.results.is_some() {
+        if self.command_predictions.results.is_some() {
             ctx.notify();
         }
     }
@@ -176,72 +165,79 @@ impl Input {
             .results
             .as_ref()
             .filter(|results| self.predictions_match(results, app));
-        let theme = appearance.theme();
-        let font_size = (appearance.monospace_font_size() - 2.).max(10.);
-        let label = if results.is_some() {
-            "AI"
-        } else {
-            "AI predictions"
-        };
-        let mut row = Flex::row()
-            .with_spacing(8.)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(
-                Text::new_inline(label.to_owned(), appearance.ui_font_family(), font_size)
-                    .with_color(theme.sub_text_color(theme.background()).into_solid())
+        Some(render_prediction_row(
+            results.map(|result| (result.prefix.as_str(), &result.commands[..])),
+            &self.command_predictions.buttons[..limit.min(MAX_COMMAND_SUGGESTIONS)],
+            appearance,
+            self.size_info(app).pane_width_px().as_f32(),
+            |prefix, command, _| InputAction::ApplyCommandPrediction {
+                prefix: prefix.to_owned(),
+                command: command.to_owned(),
+            },
+        ))
+    }
+}
+
+pub(crate) fn render_prediction_row<A: Action + Clone>(
+    results: Option<(&str, &[String])>,
+    buttons: &[MouseStateHandle],
+    appearance: &Appearance,
+    pane_width: f32,
+    action: impl Fn(&str, &str, usize) -> A,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let font_size = (appearance.monospace_font_size() - 2.).max(10.);
+    let label = if results.is_some() {
+        "AI"
+    } else {
+        "AI predictions"
+    };
+    let mut row = Flex::row()
+        .with_spacing(8.)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_child(
+            Text::new_inline(label.to_owned(), appearance.ui_font_family(), font_size)
+                .with_color(theme.sub_text_color(theme.background()).into_solid())
+                .finish(),
+        );
+
+    if let Some((prefix, commands)) = results {
+        let count = buttons.len().min(commands.len()).max(1);
+        let width = ((pane_width - 72.) / count as f32).clamp(32., 300.);
+        for (index, (command, mouse_state)) in commands.iter().zip(buttons).enumerate() {
+            let action = action(prefix, command, index);
+            let preview = render_prediction_diff(prefix, command, appearance, font_size);
+            let button = appearance
+                .ui_builder()
+                .button(ButtonVariant::Outlined, mouse_state.clone())
+                .with_custom_label(preview)
+                .with_style(UiComponentStyles {
+                    padding: Some(warpui::ui_components::components::Coords {
+                        top: 3.,
+                        bottom: 3.,
+                        left: 7.,
+                        right: 7.,
+                    }),
+                    ..Default::default()
+                })
+                .build()
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+                .finish();
+            row.add_child(
+                ConstrainedBox::new(Clipped::new(button).finish())
+                    .with_max_width(width)
                     .finish(),
             );
-
-        if let Some(results) = results {
-            let count = limit.min(results.commands.len());
-            let width = ((self.size_info(app).pane_width_px().as_f32() - 72.) / count as f32)
-                .clamp(32., 300.);
-            for (command, mouse_state) in results
-                .commands
-                .iter()
-                .zip(&self.command_predictions.buttons)
-                .take(count)
-            {
-                let action = InputAction::ApplyCommandPrediction {
-                    prefix: results.prefix.clone(),
-                    command: command.clone(),
-                };
-                let preview =
-                    render_prediction_diff(&results.prefix, command, appearance, font_size);
-                let button = appearance
-                    .ui_builder()
-                    .button(ButtonVariant::Outlined, mouse_state.clone())
-                    .with_custom_label(preview)
-                    .with_style(UiComponentStyles {
-                        padding: Some(warpui::ui_components::components::Coords {
-                            top: 3.,
-                            bottom: 3.,
-                            left: 7.,
-                            right: 7.,
-                        }),
-                        ..Default::default()
-                    })
-                    .build()
-                    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
-                    .finish();
-                row.add_child(
-                    ConstrainedBox::new(Clipped::new(button).finish())
-                        .with_max_width(width)
-                        .finish(),
-                );
-            }
         }
-
-        Some(
-            ConstrainedBox::new(
-                Container::new(Clipped::new(row.finish()).finish())
-                    .with_padding_bottom(4.)
-                    .finish(),
-            )
-            .with_height(font_size + 20.)
-            .finish(),
-        )
     }
+
+    ConstrainedBox::new(
+        Container::new(Clipped::new(row.finish()).finish())
+            .with_padding_bottom(4.)
+            .finish(),
+    )
+    .with_height(font_size + 20.)
+    .finish()
 }
 
 fn render_prediction_diff(

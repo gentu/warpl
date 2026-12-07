@@ -104,6 +104,48 @@ fn mock_server(reply: impl Into<String>) -> (String, thread::JoinHandle<serde_js
 }
 
 #[tokio::test]
+async fn selection_suggestion_preserves_multiline_code_and_refuses_secrets() {
+    let (origin, worker) = mock_server(concat!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+        r#"{"response":"{\"text\":\"if ready:\\n    print('ž')\"}","done":true}"#
+    ));
+    let provider = LocalCommandInference::new(&origin, "test-model".into()).unwrap();
+    let secret = format!("ghp_{}", "x".repeat(36));
+    assert!(matches!(
+        provider.suggest_edit(&secret).await,
+        Err(GenerationError::BadPrompt)
+    ));
+    let selection = "if ready:\n    pritn('ž')";
+    assert_eq!(
+        provider.suggest_edit(selection).await.unwrap(),
+        "if ready:\n    print('ž')"
+    );
+    let body = worker.join().unwrap();
+    let prompt: serde_json::Value = serde_json::from_str(body["prompt"].as_str().unwrap()).unwrap();
+    assert_eq!(prompt["selection"], selection);
+}
+
+#[tokio::test]
+async fn terminal_edit_returns_distinct_single_line_alternatives() {
+    let response = json!({
+        "response": json!({
+            "commands": ["pritn('ž')", "print('ž')", "print('ž')", "bad\nline", "print(\"ž\")"]
+        }).to_string(),
+        "done": true
+    });
+    let (origin, worker) = mock_server(format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{response}"
+    ));
+    let provider = LocalCommandInference::new(&origin, "test-model".into()).unwrap();
+    assert_eq!(
+        provider.suggest_pty_edits("pritn('ž')", 2).await.unwrap(),
+        ["print('ž')", "print(\"ž\")"]
+    );
+    let body = worker.join().unwrap();
+    assert_eq!(body["format"]["properties"]["commands"]["maxItems"], 2);
+}
+
+#[tokio::test]
 async fn translates_through_native_ollama_api() {
     let (origin, worker) = mock_server(concat!(
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",

@@ -1,6 +1,7 @@
 use onboarding::slides::{AgentAutonomy, AgentDevelopmentSettings};
 use onboarding::{SelectedSettings, SessionDefault, UICustomizationSettings};
 use settings::Setting as _;
+use warp_core::channel::ChannelState;
 use warp_errors::report_if_error;
 use warpui::{AppContext, SingletonEntity as _};
 
@@ -75,16 +76,13 @@ pub(crate) fn apply_account_first_onboarding_settings(
         }
     }
 
-    AISettings::handle(app).update(app, |settings, ctx| {
-        report_if_error!(settings.is_any_ai_enabled.set_value(is_ai_enabled, ctx));
-    });
+    apply_onboarding_ai_preference(is_ai_enabled, app);
 }
 
 /// Applies onboarding settings based on the user's selected mode.
 ///
 /// `has_account` indicates whether the user has (or is creating) a real Warp
-/// account. Warp's AI features run on a Warp account, so agent intent only
-/// enables AI when `has_account` is true; skipping login leaves AI off.
+/// account. Agent intent enables Warp-hosted AI only when `has_account` is true.
 pub(crate) fn apply_onboarding_settings(
     selected_settings: &SelectedSettings,
     has_account: bool,
@@ -101,10 +99,6 @@ pub(crate) fn apply_onboarding_settings(
             if let Some(ui) = ui_customization {
                 apply_ui_customization_settings(ui, true, app);
             }
-            // Agent intent means the user wants AI, but Warp's AI features run
-            // on a Warp account, so AI is only enabled once they have one.
-            // Skipping login leaves AI off even for agent intent (including the
-            // bring-your-own-agents `disable_oz` path).
             has_account
         }
         SelectedSettings::Terminal {
@@ -131,8 +125,19 @@ pub(crate) fn apply_onboarding_settings(
         }
     };
 
+    apply_onboarding_ai_preference(is_ai_enabled, app);
+}
+
+fn apply_onboarding_ai_preference(enable_warp_ai: bool, app: &mut AppContext) {
     AISettings::handle(app).update(app, |settings, ctx| {
-        report_if_error!(settings.is_any_ai_enabled.set_value(is_ai_enabled, ctx));
+        let preserve_local_ai = ChannelState::restricted_warp_services()
+            && *settings.is_any_ai_enabled
+            && !settings.ollama_completion_model().is_empty();
+        report_if_error!(
+            settings
+                .is_any_ai_enabled
+                .set_value(enable_warp_ai || preserve_local_ai, ctx)
+        );
     });
 }
 
