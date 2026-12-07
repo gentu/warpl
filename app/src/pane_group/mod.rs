@@ -880,11 +880,12 @@ fn persistent_tmux_command(uuid: Uuid, executable: &str) -> String {
     let scroll_history = format!(
         r##"if-shell -F "#{{history_size}}" {{ if-shell "{history_probe}" {{ copy-mode -e ; send-keys -X scroll-up }} }}"##
     );
-    let scroll_up =
-        format!(r##"if-shell -F "#{{alternate_on}}" {{ send-keys Up }} {{ {scroll_history} }}"##);
+    let scroll_up = format!(
+        r##"if-shell -F "#{{alternate_on}}" {{ if-shell -F "#{{!=:#{{pane_current_command}},ssh}}" {{ send-keys Up }} }} {{ {scroll_history} }}"##
+    );
     let scroll_up = shell_words::quote(&scroll_up);
     format!(
-        "{client} has-session -t {target} >/dev/null 2>&1 || {client} -f /dev/null new-session -d -s {session}{ssh_environment}; {client} has-session -t {target} ';' set-option -t {session} status off ';' set-option -t {session} mouse on ';' set-option -gwq copy-mode-position-format '' ';' bind-key -T root WheelUpPane if-shell -F '#{{mouse_any_flag}}' 'send-keys -M' {scroll_up} ';' bind-key -T root WheelDownPane if-shell -F '#{{mouse_any_flag}}' 'send-keys -M' 'if-shell -F \"#{{alternate_on}}\" \"send-keys Down\"' ';' bind-key -T copy-mode WheelUpPane send-keys -X scroll-up ';' bind-key -T copy-mode WheelDownPane send-keys -X scroll-down ';' bind-key -T copy-mode-vi WheelUpPane send-keys -X scroll-up ';' bind-key -T copy-mode-vi WheelDownPane send-keys -X scroll-down ';' bind-key -T copy-mode C-M-S-WheelDownPane send-keys -X cancel ';' bind-key -T copy-mode-vi C-M-S-WheelDownPane send-keys -X cancel ';' bind-key -T root C-M-S-WheelDownPane if-shell -F 0 'send-keys -X cancel' ';' set-option -t {session} prefix None ';' attach-session -t {target} && ! {client} has-session -t {target} >/dev/null 2>&1 && exit"
+        "{client} has-session -t {target} >/dev/null 2>&1 || {client} -f /dev/null new-session -d -s {session}{ssh_environment}; {client} has-session -t {target} ';' set-option -t {session} status off ';' set-option -t {session} mouse on ';' set-option -gwq copy-mode-position-format '' ';' bind-key -T root WheelUpPane if-shell -F '#{{mouse_any_flag}}' 'send-keys -M' {scroll_up} ';' bind-key -T root WheelDownPane if-shell -F '#{{mouse_any_flag}}' 'send-keys -M' 'if-shell -F \"#{{&&:#{{alternate_on}},#{{!=:#{{pane_current_command}},ssh}}}}\" \"send-keys Down\"' ';' bind-key -T copy-mode WheelUpPane send-keys -X scroll-up ';' bind-key -T copy-mode WheelDownPane send-keys -X scroll-down ';' bind-key -T copy-mode-vi WheelUpPane send-keys -X scroll-up ';' bind-key -T copy-mode-vi WheelDownPane send-keys -X scroll-down ';' bind-key -T copy-mode C-M-S-WheelDownPane send-keys -X cancel ';' bind-key -T copy-mode-vi C-M-S-WheelDownPane send-keys -X cancel ';' bind-key -T root C-M-S-WheelDownPane if-shell -F 0 'send-keys -X cancel' ';' set-option -t {session} prefix None ';' attach-session -t {target} && ! {client} has-session -t {target} >/dev/null 2>&1 && exit"
     )
 }
 
