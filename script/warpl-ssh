@@ -47,12 +47,49 @@ elif ! interactive_host "$@"; then
     exit 2
 fi
 
-exec "$real_ssh" -t -- "$1" 'sh -c '"'"'
+session=${WARPL_SSH_SESSION:-}
+if [ -z "$session" ] && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
+    session=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}' 2>/dev/null) || session=
+fi
+case $session in
+    warpl-*) case $session in *[!a-zA-Z0-9-]*) session= ;; esac ;;
+    *) session= ;;
+esac
+if [ -n "$session" ]; then
+    pane=${TMUX_PANE:-}
+    pane=${pane#%}
+    case $pane in
+        ''|*[!0-9]*) ;;
+        *) session=$session-$pane ;;
+    esac
+fi
+
+remote_command='sh -c '"'"'
     if command -v tmux >/dev/null 2>&1; then
-        tmux has-session -t =warpl-ssh 2>/dev/null ||
-            tmux new-session -d -s warpl-ssh || exit
-        tmux set-option -t warpl-ssh mouse on || exit
-        exec tmux attach-session -t =warpl-ssh
+        session=$1
+        if [ -z "$session" ]; then
+            session=$(tmux new-session -d -P -F "#{session_name}") || exit
+        else
+            tmux has-session -t "=$session" 2>/dev/null ||
+                tmux new-session -d -s "$session" ||
+                tmux has-session -t "=$session" || exit
+        fi
+        tmux set-option -t "$session" mouse on || exit
+        tmux set-option -t "$session" set-titles-string "warpl:app:#{pane_current_command}" &&
+            tmux set-option -t "$session" set-titles on
+        exec tmux attach-session -t "=$session"
     fi
     exec "${SHELL:-/bin/sh}" -l
-'"'"
+'"' sh '$session'"
+host=${1##*@}
+host=${host#\[}
+host=${host%\]}
+
+if [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] &&
+    tmux set-option -pq -t "$TMUX_PANE" @warpl_ssh_host "$host" 2>/dev/null
+then
+    trap 'tmux set-option -pqu -t "$TMUX_PANE" @warpl_ssh_host 2>/dev/null || :' 0
+    "$real_ssh" -t -- "$1" "$remote_command"
+else
+    exec "$real_ssh" -t -- "$1" "$remote_command"
+fi

@@ -125,12 +125,15 @@ impl TerminalView {
 
         // Prefer CLI agent session text before the terminal title,
         // matching the vertical-tab behavior in terminal_primary_line_data().
-        let new_pane_title = if let Some(cli_agent_title) = selected_cli_agent_title {
+        let new_pane_title = if let Some(title) = self.active_program_tab_title(ctx) {
+            self.is_using_conversation_for_pane_header_title = false;
+            title
+        } else if let Some(cli_agent_title) = selected_cli_agent_title {
             self.is_using_conversation_for_pane_header_title = false;
             cli_agent_title
         } else if self.is_attached_to_persistent_tmux() {
             self.is_using_conversation_for_pane_header_title = false;
-            "Terminal (tmux)".to_owned()
+            "Terminal".to_owned()
         } else if self.is_long_running_and_user_controlled() && !self.terminal_title.is_empty() {
             self.is_using_conversation_for_pane_header_title = false;
             self.terminal_title.clone()

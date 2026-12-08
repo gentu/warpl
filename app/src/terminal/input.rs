@@ -13781,6 +13781,13 @@ impl Input {
         self.pending_command = Some(PendingCommand::Hidden(command));
     }
 
+    pub(super) fn has_hidden_pending_command(&self) -> bool {
+        #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
+        return matches!(self.pending_command, Some(PendingCommand::Hidden(_)));
+        #[cfg(not(all(unix, not(target_family = "wasm"), feature = "local_tty")))]
+        false
+    }
+
     fn should_enter_accept_completion_suggestion(&self, app: &AppContext) -> bool {
         let InputSuggestionsMode::CompletionSuggestions {
             replacement_start, ..

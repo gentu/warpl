@@ -2661,6 +2661,8 @@ pub struct TerminalView {
     pending_command_queue: VecDeque<String>,
     #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
     pub(crate) persistent_tmux_command: Option<String>,
+    persistent_tmux_ssh_host: Option<String>,
+    persistent_tmux_program: Option<String>,
     tmux_may_be_in_scrollback: bool,
     #[cfg(not(target_family = "wasm"))]
     pty_suggestions: pty_suggestions::PtySuggestions,
@@ -4450,6 +4452,8 @@ impl TerminalView {
             pending_command_queue: Default::default(),
             #[cfg(all(unix, not(target_family = "wasm"), feature = "local_tty"))]
             persistent_tmux_command: None,
+            persistent_tmux_ssh_host: None,
+            persistent_tmux_program: None,
             tmux_may_be_in_scrollback: false,
             #[cfg(not(target_family = "wasm"))]
             pty_suggestions: Default::default(),
@@ -8883,6 +8887,11 @@ impl TerminalView {
         if model.is_read_only() {
             return false;
         }
+        if self.input.as_ref(app).has_hidden_pending_command()
+            || model.block_list().active_block().should_hide_command_grid()
+        {
+            return false;
+        }
         // Warp's own headless TUI (`warp_tui`) is itself an agent surface, so
         // suppress the outer agent input bar while it runs in this pane. Uses
         // the same command-based detection as the CLI agent footer (see
@@ -12661,7 +12670,18 @@ impl TerminalView {
                 ctx.notify();
             }
             ModelEvent::Title(title) => {
-                self.terminal_title = title.to_owned();
+                if self.is_attached_to_persistent_tmux() {
+                    let (host, program) = tab_metadata::tmux_tab_title_parts(title);
+                    self.persistent_tmux_ssh_host = host.map(str::to_owned);
+                    self.persistent_tmux_program = program.map(str::to_owned);
+                    self.terminal_title = self
+                        .persistent_tmux_tab_title()
+                        .unwrap_or_else(|| "Terminal".to_owned());
+                } else {
+                    self.persistent_tmux_ssh_host = None;
+                    self.persistent_tmux_program = None;
+                    self.terminal_title = title.to_owned();
+                }
                 if self.ignore_next_set_title_event {
                     self.ignore_next_set_title_event = false;
                 } else {

@@ -377,6 +377,7 @@ fn render_pane_row_element(
     content: Box<dyn Element>,
     show_tmux_badge: bool,
     appearance: &Appearance,
+    app: &AppContext,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
     let detail_target = supports_vertical_tabs_detail_sidecar(&props.typed).then(|| {
@@ -387,6 +388,7 @@ fn render_pane_row_element(
         )
     });
     let row_position_id = vtab_pane_row_position_id(props.pane_group_id, props.pane_id);
+    let show_ssh_badge = shows_ssh_tab_badge(&props, app);
     let PaneProps {
         pane_id,
         pane_group_id,
@@ -419,7 +421,15 @@ fn render_pane_row_element(
     } = props;
     let is_selected = is_active_tab && is_focused;
     let show_pin = FeatureFlag::PinnedTabs.is_enabled() && is_pinned && !container_is_hovered;
-    let tmux_badge = show_tmux_badge.then(|| render_tmux_tab_badge(appearance));
+    let mut terminal_badges = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::End)
+        .with_spacing(2.);
+    if show_tmux_badge {
+        terminal_badges.add_child(render_terminal_tab_badge("tmux", appearance));
+    }
+    if show_ssh_badge {
+        terminal_badges.add_child(render_terminal_tab_badge("ssh", appearance));
+    }
     let mut row = Hoverable::new(mouse_state, move |state| {
         // Hovered or selected rows always fully round; otherwise derive the
         // resting radius from the row's stack position.
@@ -427,6 +437,13 @@ fn render_pane_row_element(
             CornerRadius::with_all(Radius::Pixels(ROW_CORNER_RADIUS))
         } else {
             stack_position.corner_radius()
+        };
+        let content = if show_ssh_badge {
+            Container::new(content)
+                .with_padding_right(TMUX_BADGE_WIDTH)
+                .finish()
+        } else {
+            content
         };
         let mut container = Container::new(Clipped::new(content).finish())
             .with_padding(padding)
@@ -453,6 +470,11 @@ fn render_pane_row_element(
 
         // Pin indicator anchored at the visible pane's top-right corner. Pin
         // is visible when the container is not hovered.
+        let pane = if show_tmux_badge && show_ssh_badge {
+            ConstrainedBox::new(pane).with_min_height(36.).finish()
+        } else {
+            pane
+        };
         let mut stack = Stack::new().with_child(pane);
         if show_pin {
             let pin_icon = ConstrainedBox::new(
@@ -474,14 +496,14 @@ fn render_pane_row_element(
             );
         }
 
-        if let Some(badge) = tmux_badge {
+        if show_tmux_badge || show_ssh_badge {
             let pin_space = if show_pin {
                 PIN_INDICATOR_ICON_SIZE + PIN_INDICATOR_CORNER_INSET
             } else {
                 0.
             };
             stack.add_positioned_overlay_child(
-                badge,
+                terminal_badges.finish(),
                 OffsetPositioning::offset_from_parent(
                     vec2f(
                         -TMUX_BADGE_CORNER_INSET - pin_space,
@@ -3518,16 +3540,42 @@ fn shows_tmux_tab_badge(attached: bool, props: &PaneProps<'_>) -> bool {
     attached && !props.container_is_hovered
 }
 
-fn render_tmux_tab_badge(appearance: &Appearance) -> Box<dyn Element> {
+fn render_terminal_tab_badge(label: &'static str, appearance: &Appearance) -> Box<dyn Element> {
     let theme = appearance.theme();
-    let label = Text::new_inline("tmux", appearance.ui_font_family(), 10.)
+    let label = Text::new_inline(label, appearance.ui_font_family(), 10.)
         .with_color(theme.main_text_color(theme.background()).into())
         .finish();
-    render_badge_container(label, internal_colors::fg_overlay_2(theme))
+    let centered_label = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_child(label)
+        .finish();
+    ConstrainedBox::new(render_badge_container(
+        centered_label,
+        internal_colors::fg_overlay_2(theme),
+    ))
+    .with_width(TMUX_BADGE_WIDTH)
+    .finish()
 }
 
-fn tmux_tab_badge_space(visible: bool, props: &PaneProps<'_>) -> Option<Box<dyn Element>> {
-    visible.then(|| {
+fn pane_ssh_host(props: &PaneProps<'_>, app: &AppContext) -> Option<String> {
+    if let TypedPane::Terminal(pane) = &props.typed {
+        pane.terminal_view(app).as_ref(app).ssh_tab_host(app)
+    } else {
+        None
+    }
+}
+
+fn shows_ssh_tab_badge(props: &PaneProps<'_>, app: &AppContext) -> bool {
+    !props.container_is_hovered && pane_ssh_host(props, app).is_some()
+}
+
+fn terminal_tab_badge_space(
+    show_tmux_badge: bool,
+    props: &PaneProps<'_>,
+    app: &AppContext,
+) -> Option<Box<dyn Element>> {
+    (show_tmux_badge && !shows_ssh_tab_badge(props, app)).then(|| {
         let pin_space = if FeatureFlag::PinnedTabs.is_enabled() && props.is_pinned {
             PIN_INDICATOR_ICON_SIZE + PIN_INDICATOR_CORNER_INSET
         } else {
@@ -3699,6 +3747,7 @@ fn render_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn Element> {
         content,
         show_tmux_badge,
         appearance,
+        app,
     )
 }
 
@@ -4729,7 +4778,7 @@ fn render_terminal_row_content(
         row_shows_synced_inputs_indicator(props, app),
         has_unread_activity(&props.typed, app),
         shortcut_hint_label(props, app).map(|label| render_shortcut_hint(&label, appearance)),
-        tmux_tab_badge_space(show_tmux_badge, props),
+        terminal_tab_badge_space(show_tmux_badge, props, app),
         theme,
     );
 
@@ -4893,6 +4942,20 @@ fn render_pane_title_slot(
     app: &AppContext,
 ) -> Box<dyn Element> {
     let title = render_title_override(props, font_size, text_color, clip, appearance, app)
+        .or_else(|| {
+            let TypedPane::Terminal(pane) = &props.typed else {
+                return None;
+            };
+            pane.terminal_view(app)
+                .as_ref(app)
+                .active_program_tab_title(app)
+                .map(|title| {
+                    Text::new_inline(title, appearance.monospace_font_family(), font_size)
+                        .with_clip(ClipConfig::ellipsis())
+                        .with_color(text_color.into())
+                        .finish()
+                })
+        })
         .unwrap_or_else(generated_title);
 
     if !matches!(
@@ -5034,7 +5097,7 @@ fn render_summary_tab_item(
         row_shows_synced_inputs_indicator(&props, app),
         summary.has_unread_activity,
         shortcut_hint_label(&props, app).map(|label| render_shortcut_hint(&label, appearance)),
-        tmux_tab_badge_space(show_tmux_badge, &props),
+        terminal_tab_badge_space(show_tmux_badge, &props, app),
         theme,
     ));
 
@@ -5135,6 +5198,7 @@ fn render_summary_tab_item(
         content,
         show_tmux_badge,
         appearance,
+        app,
     )
 }
 
@@ -7638,7 +7702,7 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
         row_shows_synced_inputs_indicator(&props, app),
         has_indicator,
         shortcut_hint_label(&props, app).map(|label| render_shortcut_hint(&label, appearance)),
-        tmux_tab_badge_space(show_tmux_badge, &props),
+        terminal_tab_badge_space(show_tmux_badge, &props, app),
         theme,
     );
 
@@ -7675,6 +7739,7 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
         content,
         show_tmux_badge,
         appearance,
+        app,
     )
 }
 

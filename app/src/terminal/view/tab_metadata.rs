@@ -4,7 +4,110 @@ use crate::context_chips::display_chip::GitLineChanges;
 use crate::context_chips::{ContextChipKind, git_line_changes_from_chips};
 use crate::terminal::TerminalView;
 
+pub(super) fn normalize_ssh_tab_host(target: &str) -> Option<&str> {
+    let host = target.rsplit('@').next()?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|address| address.strip_suffix(']'))
+        .unwrap_or(host);
+    (!host.is_empty()
+        && host.len() <= 253
+        && host.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':' | b'%')
+        }))
+    .then_some(host)
+}
+
+pub(super) fn tmux_tab_title_parts(title: &str) -> (Option<&str>, Option<&str>) {
+    if let Some(remote) = title.strip_prefix("warpl:ssh:") {
+        let (host, pane_title) = remote.split_once('|').unwrap_or((remote, ""));
+        let app = pane_title
+            .strip_prefix("warpl:app:")
+            .and_then(program_label);
+        (normalize_ssh_tab_host(host), app)
+    } else {
+        (
+            None,
+            title.strip_prefix("warpl:tmux:").and_then(program_label),
+        )
+    }
+}
+
+fn program_label(command: &str) -> Option<&str> {
+    let program = command.rsplit(['/', '\\']).next()?;
+    let program = program.strip_suffix(".exe").unwrap_or(program);
+    (!program.is_empty()
+        && program.len() <= 48
+        && program
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+'))
+        && !matches!(
+            program,
+            "sh" | "bash"
+                | "zsh"
+                | "fish"
+                | "dash"
+                | "ksh"
+                | "tcsh"
+                | "csh"
+                | "pwsh"
+                | "powershell"
+                | "cmd"
+                | "nu"
+                | "ssh"
+                | "tmux"
+                | "env"
+        ))
+    .then_some(program)
+}
+
+fn host_and_program_title(host: Option<&str>, program: Option<&str>) -> Option<String> {
+    match (host, program) {
+        (Some(host), Some(program)) => Some(format!("{host} · {program}")),
+        (Some(value), None) | (None, Some(value)) => Some(value.to_owned()),
+        (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "tab_metadata_tests.rs"]
+mod tests;
+
 impl TerminalView {
+    pub fn active_program_tab_title(&self, app: &AppContext) -> Option<String> {
+        if self.is_attached_to_persistent_tmux() {
+            return self.persistent_tmux_tab_title();
+        }
+        let host = self.ssh_tab_host(app);
+        let model = self.model.lock();
+        let block = model.block_list().active_block();
+        let command = block
+            .is_active_and_long_running()
+            .then(|| block.top_level_command(self.sessions.as_ref(app)))
+            .flatten();
+        host_and_program_title(host.as_deref(), command.as_deref().and_then(program_label))
+    }
+
+    pub(super) fn persistent_tmux_tab_title(&self) -> Option<String> {
+        host_and_program_title(
+            self.persistent_tmux_ssh_host.as_deref(),
+            self.persistent_tmux_program.as_deref(),
+        )
+    }
+
+    pub fn ssh_tab_host(&self, app: &AppContext) -> Option<String> {
+        if self.is_attached_to_persistent_tmux() {
+            return self.persistent_tmux_ssh_host.clone();
+        }
+        self.warpify_state
+            .get_pending_ssh_host()
+            .filter(|_| self.is_long_running())
+            .or_else(|| self.active_session_remote_host(app))
+            .as_deref()
+            .and_then(normalize_ssh_tab_host)
+            .map(str::to_owned)
+    }
+
     fn prompt_chip_value(&self, chip_kind: &ContextChipKind, ctx: &AppContext) -> Option<String> {
         self.current_prompt
             .as_ref(ctx)
@@ -26,7 +129,9 @@ impl TerminalView {
 
     pub fn terminal_title_from_shell(&self) -> String {
         if self.is_attached_to_persistent_tmux() {
-            return "Terminal (tmux)".to_owned();
+            return self
+                .persistent_tmux_tab_title()
+                .unwrap_or_else(|| "Terminal".to_owned());
         }
 
         let model = self.model.lock();
