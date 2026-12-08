@@ -1,10 +1,13 @@
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use unicode_width::UnicodeWidthStr;
 use warpui::r#async::SpawnedFutureHandle;
 use warpui::elements::MouseStateHandle;
 
-use crate::server::server_api::local_command_inference::MAX_COMMAND_SUGGESTIONS;
+use crate::server::server_api::local_command_inference::{
+    MAX_COMMAND_SUGGESTIONS, MAX_HISTORY_HINTS, is_prediction_history_allowed,
+};
 use crate::terminal::input::command_predictions::render_prediction_row;
 
 use super::{
@@ -15,6 +18,7 @@ use super::{
 
 const MAX_CURSOR_COLUMN: usize = 256;
 const MAX_EDIT_BYTES: usize = 64;
+const MAX_REMEMBERED_COMMANDS: usize = 32;
 
 #[derive(Default)]
 pub(super) struct PtySuggestions {
@@ -22,6 +26,48 @@ pub(super) struct PtySuggestions {
     results: Option<PtyPredictionResults>,
     buttons: [MouseStateHandle; MAX_COMMAND_SUGGESTIONS],
     pending: Option<SpawnedFutureHandle>,
+    history: VecDeque<PtyHistoryEntry>,
+}
+
+#[derive(PartialEq, Eq)]
+struct PtyHistoryScope {
+    session: Option<SessionId>,
+    ssh_host: Option<String>,
+    prompt_identity: String,
+}
+
+struct PtyHistoryEntry {
+    scope: PtyHistoryScope,
+    command: String,
+}
+
+impl PtySuggestions {
+    fn history_for(&self, scope: &PtyHistoryScope, command: &str, limit: usize) -> Vec<String> {
+        self.history
+            .iter()
+            .rev()
+            .filter(|entry| {
+                &entry.scope == scope && is_prediction_history_allowed(&entry.command, command)
+            })
+            .take(limit)
+            .map(|entry| entry.command.clone())
+            .collect()
+    }
+
+    fn remember(&mut self, scope: PtyHistoryScope, command: &str) {
+        if !is_prediction_history_allowed(command, "") {
+            return;
+        }
+        self.history
+            .retain(|entry| entry.scope != scope || entry.command != command);
+        if self.history.len() == MAX_REMEMBERED_COMMANDS {
+            self.history.pop_front();
+        }
+        self.history.push_back(PtyHistoryEntry {
+            scope,
+            command: command.to_owned(),
+        });
+    }
 }
 
 struct PtyPredictionResults {
@@ -155,6 +201,10 @@ impl TerminalView {
         if self.pty_suggestions.paused {
             return;
         }
+        if matches!(source, PtyInputSource::Keyboard) && matches!(bytes, b"\r" | b"\n") {
+            self.remember_pty_command(ctx);
+            return;
+        }
         // Consult the rendered grid only after an ordinary keypress. Raw PTY bytes never
         // become prompt context, including when a program disables echo.
         let Some(edit) = VisibleEdit::from_input(source, bytes) else {
@@ -185,14 +235,27 @@ impl TerminalView {
                 };
                 let limit = *settings.local_ollama_completion_suggestions;
                 let complete_line = format!("{}{}", line.text, line.suffix);
-                let shell_command = shell_prompt_command(&complete_line);
-                let is_shell_command = shell_command.is_some();
-                let original = shell_command.unwrap_or(&complete_line).to_owned();
+                let shell = shell_prompt_parts(&complete_line);
+                let history_limit =
+                    (*settings.local_ollama_prediction_history).min(MAX_HISTORY_HINTS);
+                let history = if let Some((host, command)) = shell
+                    && history_limit > 0
+                {
+                    let scope = view.pty_history_scope(host);
+                    view.pty_suggestions
+                        .history_for(&scope, command, history_limit)
+                } else {
+                    Vec::new()
+                };
+                let is_shell_command = shell.is_some();
+                let original = shell
+                    .map_or(complete_line.as_str(), |(_, command)| command)
+                    .to_owned();
                 let prompt = original.clone();
                 view.pty_suggestions.pending = Some(ctx.spawn(
                     async move {
                         if is_shell_command {
-                            provider.predict(&prompt, limit).await
+                            provider.predict_with_history(&prompt, limit, history).await
                         } else {
                             provider.suggest_pty_edits(&prompt, limit).await
                         }
@@ -224,6 +287,33 @@ impl TerminalView {
         ));
     }
 
+    fn pty_history_scope(&self, prompt_identity: &str) -> PtyHistoryScope {
+        PtyHistoryScope {
+            session: self.active_block_session_id(),
+            ssh_host: self.persistent_tmux_ssh_host.clone(),
+            prompt_identity: prompt_identity.to_owned(),
+        }
+    }
+
+    fn remember_pty_command(&mut self, ctx: &ViewContext<Self>) {
+        if *AISettings::as_ref(ctx).local_ollama_prediction_history == 0 {
+            self.pty_suggestions.history.clear();
+            return;
+        }
+        if self.persistent_tmux_program.is_some() || !self.is_attached_to_persistent_tmux() {
+            return;
+        }
+        let Some(line) = self.visible_pty_line(ctx) else {
+            return;
+        };
+        let complete_line = format!("{}{}", line.text, line.suffix);
+        let Some((host, command)) = shell_prompt_parts(&complete_line) else {
+            return;
+        };
+        let scope = self.pty_history_scope(host);
+        self.pty_suggestions.remember(scope, command);
+    }
+
     fn visible_pty_line(&self, ctx: &ViewContext<Self>) -> Option<VisibleLine> {
         if self.pty_suggestions.paused
             || !ctx.is_self_or_child_focused()
@@ -242,12 +332,13 @@ fn local_suggestions_configured(app: &AppContext) -> bool {
         && !settings.ollama_completion_model().trim().is_empty()
 }
 
-fn shell_prompt_command(line: &str) -> Option<&str> {
+fn shell_prompt_parts(line: &str) -> Option<(&str, &str)> {
     let boundary = line
         .match_indices(['%', '$', '#'])
         .find_map(|(index, _)| line[index + 1..].starts_with(' ').then_some(index))?;
     let prompt = &line[..boundary];
-    let (user, host) = prompt.split_whitespace().next()?.split_once('@')?;
+    let login = prompt.split_whitespace().next()?;
+    let (user, host) = login.split_once('@')?;
     let valid_name = |segment: &str| {
         !segment.is_empty()
             && segment
@@ -255,7 +346,8 @@ fn shell_prompt_command(line: &str) -> Option<&str> {
                 .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
     };
     let host = host.split(':').next()?;
-    (valid_name(user) && valid_name(host)).then(|| &line[boundary + 2..])
+    (valid_name(user) && valid_name(host))
+        .then(|| (&login[..user.len() + 1 + host.len()], &line[boundary + 2..]))
 }
 
 impl VisibleEdit {

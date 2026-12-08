@@ -76,6 +76,7 @@ fn mock_server(reply: impl Into<String>) -> (String, thread::JoinHandle<serde_js
                 Err(error) => panic!("{error}"),
             }
         };
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -123,6 +124,38 @@ async fn selection_suggestion_preserves_multiline_code_and_refuses_secrets() {
     let body = worker.join().unwrap();
     let prompt: serde_json::Value = serde_json::from_str(body["prompt"].as_str().unwrap()).unwrap();
     assert_eq!(prompt["selection"], selection);
+}
+
+#[tokio::test]
+async fn prediction_uses_safe_history_without_limiting_alternatives() {
+    let (origin, worker) = mock_server(concat!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+        r#"{"response":"{\"commands\":[\"git status --branch\"]}","done":true}"#
+    ));
+    let provider = LocalCommandInference::new(&origin, "test-model".into()).unwrap();
+    let history = vec![
+        "git status --short".into(),
+        "git status --short".into(),
+        "git diff --stat".into(),
+        "git status --token bogus".into(),
+        "curl example.org".into(),
+    ];
+    assert_eq!(
+        provider
+            .predict_with_history("git sta", 3, history)
+            .await
+            .unwrap(),
+        ["git status --branch"]
+    );
+    let body = worker.join().unwrap();
+    let prompt: serde_json::Value = serde_json::from_str(body["prompt"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        prompt,
+        json!({
+            "partial_command": "git sta",
+            "recent_command_history": ["git status --short", "git diff --stat"],
+        })
+    );
 }
 
 #[tokio::test]
@@ -197,7 +230,10 @@ async fn predicts_completions_and_corrections_with_a_configurable_limit() {
         r#"{"response":"{\"commands\":[\"gti sta\",\"git status\",\"git status\",\"git status; ls\",\"git status --short\",\"git stash list\",\"git stage\"]}","done":true}"#
     ));
     let provider = LocalCommandInference::new(&origin, "test-model".into()).unwrap();
-    let commands = provider.predict("gti sta", 3).await.unwrap();
+    let commands = provider
+        .predict_with_history("gti sta", 3, Vec::new())
+        .await
+        .unwrap();
     assert_eq!(
         commands,
         ["git status", "git status --short", "git stash list"]
@@ -215,7 +251,7 @@ async fn filters_quote_only_rewrites_and_equivalent_variants() {
     ));
     let provider = LocalCommandInference::new(&origin, "test-model".into()).unwrap();
     let commands = provider
-        .predict_commands("printf 'Heol l wrod'", 3)
+        .predict_commands("printf 'Heol l wrod'", 3, Vec::new())
         .await
         .unwrap();
     assert_eq!(
@@ -237,7 +273,7 @@ async fn corrects_a_quoted_message_and_preserves_its_shell_wrapper() {
     ));
     let provider = LocalCommandInference::new(&origin, "test-model".into()).unwrap();
     let commands = provider
-        .predict_commands("echo 'Heol l wrod '", 3)
+        .predict_commands("echo 'Heol l wrod '", 3, Vec::new())
         .await
         .unwrap();
     assert_eq!(
@@ -259,7 +295,7 @@ async fn corrects_plain_echo_without_adding_quotes_or_shell_syntax() {
     ));
     let provider = LocalCommandInference::new(&origin, "test-model".into()).unwrap();
     let commands = provider
-        .predict_commands("echo Heol l Wrod", 3)
+        .predict_commands("echo Heol l Wrod", 3, Vec::new())
         .await
         .unwrap();
     assert_eq!(commands, ["echo Hello world", "echo Hello, world."]);

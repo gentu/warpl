@@ -7,7 +7,7 @@ use super::{WarpAgentPageAction, WarpAgentPageView};
 use crate::appearance::Appearance;
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions};
 use crate::server::server_api::local_command_inference::{
-    MAX_COMMAND_SUGGESTIONS, is_valid_ollama_url,
+    MAX_COMMAND_SUGGESTIONS, MAX_HISTORY_HINTS, is_valid_ollama_url,
 };
 use crate::settings::AISettings;
 use crate::settings_view::settings_page::{
@@ -20,6 +20,7 @@ enum Field {
     Url,
     CommandModel,
     CompletionSuggestions,
+    PredictionHistory,
     CompletionModel,
 }
 
@@ -29,6 +30,7 @@ impl Field {
             Self::Url => "Ollama server URL",
             Self::CommandModel => "Command Search model",
             Self::CompletionSuggestions => "AI command predictions",
+            Self::PredictionHistory => "Command history hints",
             Self::CompletionModel => "AI command prediction model",
         }
     }
@@ -39,6 +41,9 @@ impl Field {
             Self::CommandModel => settings.ollama_command_model(),
             Self::CompletionSuggestions => (*settings.local_ollama_completion_suggestions)
                 .min(MAX_COMMAND_SUGGESTIONS)
+                .to_string(),
+            Self::PredictionHistory => (*settings.local_ollama_prediction_history)
+                .min(MAX_HISTORY_HINTS)
                 .to_string(),
             Self::CompletionModel => settings.ollama_completion_model_override(),
         }
@@ -54,6 +59,9 @@ impl Field {
             Self::CompletionSuggestions => {
                 format!("Number shown below the command input (0–{MAX_COMMAND_SUGGESTIONS}).")
             }
+            Self::PredictionHistory => format!(
+                "Recent related commands sent to local Ollama (0–{MAX_HISTORY_HINTS}). Use 0 to disable history context."
+            ),
             Self::CompletionModel => "Leave blank to use the Command Search model.".to_owned(),
         }
     }
@@ -75,6 +83,7 @@ impl Field {
             let count = value.parse::<usize>().unwrap_or(usize::MAX);
             let valid = match self {
                 Self::CompletionSuggestions => count <= MAX_COMMAND_SUGGESTIONS,
+                Self::PredictionHistory => count <= MAX_HISTORY_HINTS,
                 Self::Url => is_valid_ollama_url(&value),
                 Self::CommandModel | Self::CompletionModel => {
                     value.len() <= 256 && !value.chars().any(char::is_control)
@@ -83,6 +92,7 @@ impl Field {
             let error = if !valid {
                 Some(match self {
                     Self::CompletionSuggestions => format!("Enter a whole number from 0 to {MAX_COMMAND_SUGGESTIONS}."),
+                    Self::PredictionHistory => format!("Enter a whole number from 0 to {MAX_HISTORY_HINTS}."),
                     Self::Url => "Enter a numeric loopback HTTP or HTTPS origin, such as http://127.0.0.1:11434.".to_owned(),
                     Self::CommandModel | Self::CompletionModel => "Enter a single Ollama model name of up to 256 bytes.".to_owned(),
                 })
@@ -91,6 +101,7 @@ impl Field {
                     Self::Url => settings.local_ollama_url.set_value(Some(value), ctx),
                     Self::CommandModel => settings.local_ollama_command_model.set_value(Some(value), ctx),
                     Self::CompletionSuggestions => settings.local_ollama_completion_suggestions.set_value(count, ctx),
+                    Self::PredictionHistory => settings.local_ollama_prediction_history.set_value(count, ctx),
                     Self::CompletionModel => settings.local_ollama_completion_model.set_value(Some(value), ctx),
                 }).err().map(|_| "Couldn't save the Ollama setting.".to_owned())
             };
@@ -110,7 +121,7 @@ impl Field {
 }
 
 pub(super) struct LocalOllamaWidget {
-    fields: [(Field, ViewHandle<EditorView>); 4],
+    fields: [(Field, ViewHandle<EditorView>); 5],
 }
 
 impl LocalOllamaWidget {
@@ -121,6 +132,7 @@ impl LocalOllamaWidget {
                 Field::CommandModel,
                 Field::CompletionModel,
                 Field::CompletionSuggestions,
+                Field::PredictionHistory,
             ]
             .map(|field| (field, field.editor(ctx))),
         }
@@ -131,7 +143,7 @@ impl SettingsWidget for LocalOllamaWidget {
     type View = WarpAgentPageView;
 
     fn search_terms(&self) -> &str {
-        "local ollama server url command search model suggestion count autocomplete command predictions corrections"
+        "local ollama server url command search model suggestion count command predictions corrections history hints"
     }
 
     fn render(&self, _: &Self::View, appearance: &Appearance, _: &AppContext) -> Box<dyn Element> {

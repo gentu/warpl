@@ -7,6 +7,8 @@ fn new_panes_start_with_automatic_suggestions_unpaused() {
 
 #[test]
 fn recognizes_common_shell_prompts_without_sending_host_or_directory() {
+    let shell_prompt_command =
+        |line: &'static str| shell_prompt_parts(line).map(|(_, command)| command);
     assert_eq!(
         shell_prompt_command("user@host ~ % echo Hleo"),
         Some("echo Hleo")
@@ -111,4 +113,28 @@ fn predicts_after_insert_replace_or_delete_in_the_middle_of_a_line() {
         Some(VisibleEdit::Delete)
     ));
     assert!(VisibleEdit::from_input(PtyInputSource::Other, b"paste").is_none());
+}
+
+#[test]
+fn submitted_command_history_is_scoped_to_the_host_and_respects_the_limit() {
+    let scope = |host: &str| PtyHistoryScope {
+        session: None,
+        ssh_host: Some(host.to_owned()),
+        prompt_identity: "server".to_owned(),
+    };
+    let mut suggestions = PtySuggestions::default();
+    suggestions.remember(scope("first"), "git status --short");
+    suggestions.remember(scope("second"), "git status --branch");
+    suggestions.remember(scope("first"), "git diff --stat");
+    suggestions.remember(scope("first"), "git status --token sensitive");
+    assert_eq!(suggestions.history.len(), 3);
+    assert_eq!(
+        suggestions.history_for(&scope("first"), "git sta", 1),
+        ["git diff --stat"]
+    );
+    assert!(
+        suggestions
+            .history_for(&scope("first"), "git sta", 0)
+            .is_empty()
+    );
 }

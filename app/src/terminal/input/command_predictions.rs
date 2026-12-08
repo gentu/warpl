@@ -10,10 +10,11 @@ use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::{Action, AppContext, Element, SingletonEntity, ViewContext};
 
-use super::{AbortHandle, Input, InputAction, SessionId, TerminalModel};
+use super::{AbortHandle, History, Input, InputAction, SessionId, TerminalModel};
 use crate::appearance::Appearance;
 use crate::server::server_api::local_command_inference::{
-    LocalCommandInference, MAX_COMMAND_SUGGESTIONS,
+    LocalCommandInference, MAX_COMMAND_SUGGESTIONS, MAX_HISTORY_HINTS,
+    is_prediction_history_allowed,
 };
 use crate::settings::AISettings;
 use crate::util::color::coloru_with_opacity;
@@ -77,9 +78,31 @@ impl Input {
             return;
         };
         let prefix = self.editor.as_ref(ctx).buffer_text(ctx);
+        let history_limit = (*settings.local_ollama_prediction_history).min(MAX_HISTORY_HINTS);
+        let history = if history_limit > 0 && self.can_query_history(ctx) {
+            History::as_ref(ctx)
+                .visible_commands_for_session(session)
+                .into_iter()
+                .flatten()
+                .rev()
+                .take(128)
+                .filter(|entry| {
+                    !entry.is_agent_executed
+                        && is_prediction_history_allowed(&entry.command, &prefix)
+                })
+                .map(|entry| entry.command.as_str())
+                .unique()
+                .take(history_limit)
+                .map(str::to_owned)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let future = ctx.spawn_abortable(
             async move {
-                let commands = provider.predict(&prefix, count).await?;
+                let commands = provider
+                    .predict_with_history(&prefix, count, history)
+                    .await?;
                 Some(PredictionResults {
                     session,
                     prefix,

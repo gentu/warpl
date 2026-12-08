@@ -1262,6 +1262,16 @@ define_settings_group!(AISettings, settings: [
         toml_path: "agents.local_ollama.completion_suggestions",
         description: "Maximum number of Ollama predictions below the command input. Zero disables predictions.",
     },
+    local_ollama_prediction_history: LocalOllamaPredictionHistory {
+        type: usize,
+        default: 3,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "agents.local_ollama.prediction_history",
+        description: "Maximum recent commands used as local AI prediction context. Zero disables history context.",
+    },
     local_ollama_completion_model: LocalOllamaCompletionModel {
         type: Option<String>,
         default: None,
